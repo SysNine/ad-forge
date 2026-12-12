@@ -43,7 +43,36 @@ python3 app/server.py
 
 Open `http://127.0.0.1:8443` in your browser:
 1. Use **Setup Wizard** to choose a Scenario Pack (`Homelab & Home Lab`, `Small Office`, `Strict Zero-Trust Enterprise`), configure your Top Admin & Tier-0 group, build departments & users, customize permissions/JIT rules, pick hardening controls, and download `ad-forge-bundle.zip`.
-2. Switch to **Live Admin Console Preview** in the top bar to preview the `96/100` posture gauge, Host Lockdown badges, OU tree, joined clients, and live permission switches.
+2. Switch to **Live Admin Console Preview** in the top bar to preview the `96/100` posture gauge, Host Lockdown badges, DC01/DC02 replication topology, OU tree, joined clients, and live permission switches.
+
+---
+
+## UI Walkthrough & Screenshots
+
+### 1. Setup Wizard — Scenario Pack, Custom Top Admin & HA Secondary DC
+Choose a Scenario Pack baseline, define your custom Tier-0 administrator & group name, enable an offline `BreakGlass-Admin` account, and configure single-DC or High-Availability Secondary DC (`DC02`) networking.
+
+![Setup Wizard Step 1](docs/screenshots/01-setup-wizard-step1.png)
+
+### 2. Setup Wizard — Departments, Custom User Builder & Storage
+Add, rename, or delete Department OUs, build individual or bulk-generated users across Tier-0/1/2 and Staff roles, and toggle `V:` / `S:` ABE shares, Windows LAPS, and BitLocker AD recovery key escrow.
+
+![Setup Wizard Step 2](docs/screenshots/02-setup-wizard-step2.png)
+
+### 3. Setup Wizard — Interactive Permissions, JIT Elevation & Blast Radius
+Enable or stage least-privilege delegation rules, add custom permission rules, adjust JIT auto-expiration timers, and inspect plain-English **Who Gets Access** vs. **Who Is Explicitly Denied** impact in the Blast Radius drawer.
+
+![Setup Wizard Step 3](docs/screenshots/03-setup-wizard-step3.png)
+
+### 4. Setup Wizard — Maximum Defense-in-Depth Hardening
+Tune Fine-Grained Password Policy (PSO) thresholds and toggle all 13 Windows Server 2022 hardening controls — including SMBv1 removal, SMB/LDAP signing, RunAsPPL, Protected Users, Print Spooler disable, and Host Execution Lockdown.
+
+![Setup Wizard Step 4](docs/screenshots/04-setup-wizard-step4.png)
+
+### 5. Live Admin Console Preview
+Post-deployment security console showing the `96/100` Security Posture gauge, Host Lockdown `ENFORCED` status strip, `DC01` + `DC02` High-Availability replication health, live hardening cards, interactive token-authenticated permission switches, Tier-0/1/2 OU tree, joined endpoints, and live `permissions-audit.log` feed.
+
+![Live Admin Console Preview](docs/screenshots/05-live-admin-console.png)
 
 ---
 
