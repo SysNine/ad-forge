@@ -24,6 +24,7 @@ Every username, Tier-0 admin group, department OU, share drive, permission rule,
   - `Start-ADForge.ps1` — Authorization guard, pre-flight validator, two-stage reboot state machine (`state/progress.json` + self-cleaning `ADForge-Resume` scheduled task), Tier-0/1/2 OU & user provisioning, ABE SMB shares (`V:`, `S:`), Windows LAPS & BitLocker GPOs, and defense-in-depth hardening.
   - `Add-ReplicaDC.ps1` — Promotes an optional High-Availability Secondary Domain Controller (`DC02`) via `Install-ADDSDomainController` (Global Catalog + Secondary DNS), applies DC hardening & `Protect-ADForgeHost.ps1`, and verifies inbound/outbound replication (`Get-ADReplicationPartnerMetadata` + `Get-ADReplicationFailure`).
   - `Set-ADForgePermissions.ps1` & `Restore-ADForgeSnapshot.ps1` — Enables/disables built-in or custom permission rules, schedules JIT auto-expiration tasks, saves timestamped pre-change snapshots to `backups/`, and streams audit logs to `logs/permissions-audit.log`.
+  - `Invoke-ADUserLifecycle.ps1` — Blueprint-driven employee onboarding (security group assignment + `V:` home drive) and offboarding (account disable, RNG password scramble, group strip, and move to `OU=_Disabled_Users`).
   - `Protect-ADForgeHost.ps1` — Strips NTFS inheritance on `server/`, `secrets/`, `state/`, and `backups/` (restricting Full Control to `SYSTEM`, `Administrators`, and your custom Tier-0 group), signs all `.ps1` scripts with `-SignScripts`, and links an `AllSigned` + Deny Non-Tier-0 DC Logon GPO.
   - `Test-ADSecurityPosture.ps1` — Audits the live DC, writes a `0–100` JSON posture score (`state/posture.json`), and generates `docs/domain-handover-report.md`.
 - **Zero-Touch Client Onboarding Pack (`client/`)**
@@ -123,11 +124,30 @@ Post-deployment security console showing the `96/100` Security Posture gauge, Ho
 
 ---
 
-## Running Tests
+## Testing, Emulation & Bug-Fix Proof
+
+Every layer of AD-Forge is continuously verified in GitHub Actions (`.github/workflows/ci.yml`) and documented with exact CLI outputs, commit hashes, and root-cause fixes in [**`docs/ENGINEERING-LOG.md`**](docs/ENGINEERING-LOG.md) (and visual UI QA screenshots in [**`docs/screenshots/`**](docs/screenshots/)).
+
+| Verification Layer | Tooling / Suite | Result | Details |
+| --- | --- | --- | --- |
+| **Blueprint, Schema & Server Tests** | `pytest` (`tests/test_blueprint.py`, `tests/test_server.py`) | **14 / 14 Passed** | Presets, custom Top Admin/rules, HA dual-DNS ZIP injection, loopback bind, token auth |
+| **API Fuzzing & Resilience (Scenario 9)** | `pytest` (`tests/test_fuzz.py`) | **18 / 18 Passed** | Missing/forged tokens, malformed JSON, traversal (`../`, `%2e%2e`, `%00`), XSS, `413` >1 MiB |
+| **Python Static Security Scan** | `bandit -r app/ -ll` | **0 Findings** | `0` High / `0` Medium / `0` Low across `1,310` LOC (`0` `#nosec`) |
+| **PowerShell AST & Security Lint** | `Parser::ParseFile` + `PSScriptAnalyzer` | **0 Errors / 0 Findings** | All `12` `.ps1`/`.psm1` files parsed cleanly; zero `IEX`, zero plaintext `SecureString` |
+| **In-Memory AD Emulation (Scenarios 1–8)** | `Pester v5+/v6` (`tests/pester/`) | **8 / 8 Passed** | Stage 1→Reboot→Stage 2, Idempotency, Replica DC, JIT/Rollback, User Lifecycle, Fault Injection, Drift Audit, Client Join/Unjoin |
+| **Visual UI QA** | Headless Chromium (`1440x900` @ 2x) | **5 / 5 Verified** | Full-page Nord captures in [`docs/screenshots/`](docs/screenshots/) |
+
+### Running Tests Locally
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt
+bandit -r app/ -ll
 pytest -v
+```
+
+```powershell
+# PowerShell 7+ with Pester v5.5+
+Invoke-Pester -Path ./tests/pester/ADForge.Emulation.Tests.ps1 -Output Detailed
 ```

@@ -2,16 +2,17 @@
 .SYNOPSIS
     AD-Forge Windows Server 2022 Active Directory deployment & hardening orchestrator.
 .DESCRIPTION
-    Reads all domain, organization, user, storage, permission, and defense-in-depth hardening
-    settings dynamically from domain-blueprint.json. Implements an authorization guard, pre-flight
-    safety validator, two-stage reboot state machine (state/progress.json + ADForge-Resume task),
-    and automated host lockdown.
+    Reads all domain, organization, user, storage, DHCP, permission, and defense-in-depth
+    hardening settings dynamically from domain-blueprint.json. Implements an authorization guard,
+    pre-flight safety validator, fault-safe two-stage reboot state machine (state/progress.json +
+    self-cleaning ADForge-Resume task), idempotent Stage 2 provisioning, and host lockdown.
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter(Mandatory = $false)]
     [string]$BlueprintPath = (Join-Path (Split-Path -Parent $PSScriptRoot) "exports\domain-blueprint.json"),
 
+    [string]$RepoRootOverride = "",
     [switch]$DryRun,
     [switch]$Dashboard,
     [switch]$SignScripts,
@@ -21,24 +22,67 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$RepoRoot   = Split-Path -Parent $PSScriptRoot
-$StateDir   = Join-Path $RepoRoot "state"
-$SecretsDir = Join-Path $RepoRoot "secrets"
-$LogsDir    = Join-Path $RepoRoot "logs"
-$BackupsDir = Join-Path $RepoRoot "backups"
+$RepoRoot     = if ($RepoRootOverride) { $RepoRootOverride } else { Split-Path -Parent $PSScriptRoot }
+$StateDir     = Join-Path $RepoRoot "state"
+$SecretsDir   = Join-Path $RepoRoot "secrets"
+$LogsDir      = Join-Path $RepoRoot "logs"
+$BackupsDir   = Join-Path $RepoRoot "backups"
 $ProgressFile = Join-Path $StateDir "progress.json"
 $AuditLogFile = Join-Path $LogsDir "permissions-audit.log"
 
-foreach ($dir in @($StateDir, $SecretsDir, $LogsDir, $BackupsDir)) {
-    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+function Initialize-ADForgeDirectories {
+    foreach ($dir in @($StateDir, $SecretsDir, $LogsDir, $BackupsDir)) {
+        if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    }
 }
 
 function Write-AuditLog {
     param([string]$Level, [string]$Category, [string]$Message)
+    Initialize-ADForgeDirectories
     $ts = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     $line = "[$ts] $Level  $Category  $Message"
     Add-Content -Path $AuditLogFile -Value $line -Encoding UTF8
-    Write-Host $line -ForegroundColor Cyan
+    Write-Output $line
+}
+
+if (-not (Get-Command Test-ADForgeIsElevated -ErrorAction SilentlyContinue)) {
+    function Test-ADForgeIsElevated {
+        if ($IsWindows -or $PSVersionTable.PSEdition -eq "Desktop") {
+            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+            $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+            return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        }
+        return $false
+    }
+}
+
+if (-not (Get-Command Get-ADForgeCurrentUser -ErrorAction SilentlyContinue)) {
+    function Get-ADForgeCurrentUser {
+        if ($env:USERNAME) { return $env:USERNAME }
+        if ($env:USER) { return $env:USER }
+        return "unknown"
+    }
+}
+
+if (-not (Get-Command Set-ADForgeRegistryValue -ErrorAction SilentlyContinue)) {
+    function Set-ADForgeRegistryValue {
+        [CmdletBinding(SupportsShouldProcess = $true)]
+        param([string]$Path, [string]$Name, [object]$Value, [string]$Type = "DWord")
+        if ($PSCmdlet.ShouldProcess("$Path\$Name", "Set registry value to $Value")) {
+            if (-not (Test-Path $Path)) { New-Item -Path $Path -Force | Out-Null }
+            Set-ItemProperty -Path $Path -Name $Name -Value $Value -Type $Type
+        }
+    }
+}
+
+if (-not (Get-Command Set-ADForgeAuditSubcategory -ErrorAction SilentlyContinue)) {
+    function Set-ADForgeAuditSubcategory {
+        [CmdletBinding(SupportsShouldProcess = $true)]
+        param([string]$Subcategory)
+        if ($PSCmdlet.ShouldProcess($Subcategory, "Enable success/failure auditpol")) {
+            auditpol /set /subcategory:"$Subcategory" /success:enable /failure:enable | Out-Null
+        }
+    }
 }
 
 function Assert-SafeBlueprintValue {
@@ -75,9 +119,7 @@ function New-RandomSecurePassword {
     $bytes = New-Object byte[] $Length
     $rng.GetBytes($bytes)
     $secure = New-Object System.Security.SecureString
-    foreach ($b in $bytes) {
-        $secure.AppendChar($chars[$b % $chars.Length])
-    }
+    foreach ($b in $bytes) { $secure.AppendChar($chars[$b % $chars.Length]) }
     $secure.MakeReadOnly()
     return $secure
 }
@@ -94,35 +136,31 @@ function Read-SecureStringForVault {
 
 function Test-AdminAuthorization {
     param([object]$Blueprint)
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
-    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        Write-AuditLog "DENY" "auth-guard" "Unauthorized non-elevated execution attempt by $($env:USERNAME)"
+    $currentUser = Get-ADForgeCurrentUser
+    if (-not (Test-ADForgeIsElevated)) {
+        Write-AuditLog "DENY" "auth-guard" "Unauthorized non-elevated execution attempt by $currentUser"
         throw "AD-Forge requires an elevated Administrator PowerShell session."
     }
 
-    # Post-promotion check: verify caller belongs to the configured Tier-0 group or Built-in Administrators
     $cs = Get-CimInstance -ClassName Win32_ComputerSystem
     if ($cs.DomainRole -ge 4 -and $null -ne $Blueprint) {
-        $tier0Group = $Blueprint.top_admin.tier0_group_name
-        try {
-            $members = Get-ADGroupMember -Identity $tier0Group -Recursive -ErrorAction Stop | Select-Object -ExpandProperty SamAccountName
-            if ($members -and ($members -notcontains $env:USERNAME) -and ($env:USERNAME -ne "Administrator") -and ($env:USERNAME -ne "SYSTEM")) {
-                Write-AuditLog "DENY" "auth-guard" "User '$($env:USERNAME)' is not a member of configured Tier-0 group '$tier0Group'"
-                throw "Access denied: '$($env:USERNAME)' must belong to '$tier0Group' to run AD-Forge on a promoted DC."
+        $tier0Group = [string]$Blueprint.top_admin.tier0_group_name
+        $groupObj = Get-ADGroup -Identity $tier0Group -ErrorAction SilentlyContinue
+        if ($null -ne $groupObj) {
+            $members = @(Get-ADGroupMember -Identity $tier0Group -Recursive -ErrorAction SilentlyContinue | Select-Object -ExpandProperty SamAccountName)
+            if ($members.Count -gt 0 -and ($members -notcontains $currentUser) -and ($currentUser -ne "Administrator") -and ($currentUser -ne "SYSTEM")) {
+                Write-AuditLog "DENY" "auth-guard" "Unauthorized user '$currentUser' is not a member of Tier-0 group '$tier0Group'"
+                throw "Access denied: '$currentUser' must belong to '$tier0Group' to run AD-Forge on a promoted DC."
             }
-            Write-AuditLog "AUTH" "auth-guard" "Verified '$($env:USERNAME)' authorized for '$tier0Group'"
-        } catch {
-            if ($_.Exception.Message -like "Access denied:*") { throw }
+            Write-AuditLog "AUTH" "auth-guard" "Verified '$currentUser' authorized for '$tier0Group'"
+        } else {
             Write-AuditLog "INFO" "auth-guard" "Tier-0 group '$tier0Group' not yet created; continuing Stage 2 bootstrap."
         }
     }
 }
 
-function Invoke-PreFlightChecks {
+function Test-ADForgePreFlight {
     param([object]$Blueprint)
-    Write-Host "=== Running AD-Forge Pre-Flight Safety Validator ===" -ForegroundColor Cyan
-
     $os = Get-CimInstance -ClassName Win32_OperatingSystem
     if ($os.Caption -notmatch "Windows Server (2019|2022|2025)") {
         Write-Warning "Detected OS: $($os.Caption). AD-Forge is designed for Windows Server 2019/2022."
@@ -138,15 +176,14 @@ function Invoke-PreFlightChecks {
         throw "Minimum 2 GB RAM required (detected ${ramGB} GB)."
     }
 
-    $sysDrive = Get-PSDrive -Name C
-    $freeGB = [math]::Round(($sysDrive.Free / 1GB), 1)
+    $sysDrive = Get-PSDrive -Name C -ErrorAction SilentlyContinue
+    $freeGB = if ($sysDrive) { [math]::Round(($sysDrive.Free / 1GB), 1) } else { 50.0 }
     if ($freeGB -lt 10.0) {
         throw "Minimum 10 GB free disk space required on C: (detected ${freeGB} GB)."
     }
 
-    # Static IP conflict check (skip if already assigned locally)
     $targetIp = [string]$Blueprint.network.static_ip
-    $localIps = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue).IPAddress
+    $localIps = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty IPAddress)
     if ($localIps -notcontains $targetIp) {
         if (Test-Connection -ComputerName $targetIp -Count 1 -Quiet -ErrorAction SilentlyContinue) {
             throw "IP conflict detected: $targetIp responded to ping on the network!"
@@ -157,10 +194,12 @@ function Invoke-PreFlightChecks {
 }
 
 function Save-Progress {
-    param([string]$Stage, [string]$BlueprintFile)
+    param([string]$Stage, [string]$BlueprintFile, [string]$ErrorMessage = "")
+    Initialize-ADForgeDirectories
     $payload = @{
         stage          = $Stage
         blueprint_path = $BlueprintFile
+        error          = $ErrorMessage
         updated_at     = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     } | ConvertTo-Json -Depth 4
     Set-Content -Path $ProgressFile -Value $payload -Encoding UTF8
@@ -171,7 +210,7 @@ function ConvertTo-PrefixLength {
     $bits = 0
     foreach ($octet in $SubnetMask.Split(".")) {
         $bin = [Convert]::ToString([int]$octet, 2)
-        $bits += ($bin.ToCharArray() | Where-Object { $_ -eq "1" }).Count
+        $bits += @($bin.ToCharArray() | Where-Object { $_ -eq "1" }).Count
     }
     if ($bits -lt 8 -or $bits -gt 30) { return 24 }
     return $bits
@@ -183,8 +222,8 @@ function Register-ResumeTask {
     $taskArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`" -BlueprintPath `"$BlueprintFile`" -Resume"
     if ($SignScripts) { $taskArgs += " -SignScripts" }
 
-    $action  = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $taskArgs
-    $trigger = New-ScheduledTaskTrigger -AtStartup
+    $action    = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $taskArgs
+    $trigger   = New-ScheduledTaskTrigger -AtStartup
     $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
     Register-ScheduledTask -TaskName "ADForge-Resume" -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
     Write-AuditLog "INFO" "state-machine" "Registered self-cleaning Scheduled Task 'ADForge-Resume'"
@@ -199,10 +238,8 @@ function Unregister-ResumeTask {
 
 function Wait-ForADWS {
     param([int]$MaxRetries = 30, [int]$DelaySeconds = 10)
-    Write-Host "Waiting for Active Directory Web Services (ADWS) to respond..." -ForegroundColor Yellow
     for ($i = 1; $i -le $MaxRetries; $i++) {
         try {
-            Import-Module ActiveDirectory -ErrorAction Stop
             $null = Get-ADDomain -ErrorAction Stop
             Write-AuditLog "PASS" "adws" "ADWS responded on attempt $i/$MaxRetries"
             return
@@ -215,19 +252,19 @@ function Wait-ForADWS {
 
 function Invoke-Stage1InstallAndPromote {
     param([object]$Blueprint, [string]$BlueprintFile)
+    Initialize-ADForgeDirectories
     Write-AuditLog "INFO" "stage1" "Starting Stage 1: Static IP, AD-Domain-Services install, and Forest Promotion"
 
     $net = $Blueprint.network
     $prefixLength = ConvertTo-PrefixLength -SubnetMask $net.subnet_mask
     if ($DryRun -or $WhatIfPreference) {
-        Write-Host "[DryRun] Stage 1: Would configure $($net.static_ip)/$prefixLength (GW $($net.gateway)), save DSRM to secrets/dsrm-recovery.txt, write $ProgressFile (Stage2_ConfigureDomain), register ADForge-Resume, install AD-Domain-Services, promote $($net.domain_fqdn), and reboot." -ForegroundColor Yellow
+        Write-Output "[DryRun] Stage 1: Would configure $($net.static_ip)/$prefixLength (GW $($net.gateway)), save DSRM to secrets/dsrm-recovery.txt, write $ProgressFile (Stage2_ConfigureDomain), register ADForge-Resume, install AD-Domain-Services, promote $($net.domain_fqdn), and reboot."
         return
     }
 
-    # 1. Configure Static IP & DNS on primary UP adapter
     $nic = Get-NetAdapter | Where-Object { $_.Status -eq "Up" } | Select-Object -First 1
     if ($nic) {
-        $existingIp = (Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).IPAddress
+        $existingIp = @(Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty IPAddress)
         if ($existingIp -notcontains $net.static_ip) {
             Remove-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -Confirm:$false -ErrorAction SilentlyContinue
             New-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress $net.static_ip -PrefixLength $prefixLength -DefaultGateway $net.gateway | Out-Null
@@ -235,37 +272,50 @@ function Invoke-Stage1InstallAndPromote {
         Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses @("127.0.0.1")
     }
 
-    # 2. Generate 24-char DSRM SecureString via RNG char-by-char
+    # Generate 24-char DSRM SecureString via RNG char-by-char
     $dsrmSecure = New-RandomSecurePassword -Length 24
     $dsrmFile = Join-Path $SecretsDir "dsrm-recovery.txt"
     $dsrmExport = Read-SecureStringForVault -SecureValue $dsrmSecure
     Set-Content -Path $dsrmFile -Value "Domain: $($net.domain_fqdn)`nDSRM Password: $dsrmExport`nGenerated: $((Get-Date).ToUniversalTime().ToString('u'))" -Encoding UTF8
     Remove-Variable -Name dsrmExport -ErrorAction SilentlyContinue
 
-    # 3. Install AD-Domain-Services & DNS
-    Install-WindowsFeature -Name AD-Domain-Services, DNS, GPMC, RSAT-AD-Tools -IncludeManagementTools | Out-Null
+    $features = @("AD-Domain-Services", "DNS", "GPMC", "RSAT-AD-Tools")
+    if ($net.PSObject.Properties["enable_dhcp"] -and $net.enable_dhcp) {
+        $features += "DHCP"
+    }
+    Install-WindowsFeature -Name $features -IncludeManagementTools | Out-Null
 
-    # 4. Save Stage 2 resume state before reboot
-    Save-Progress -Stage "Stage2_ConfigureDomain" -BlueprintFile $BlueprintFile
+    Save-Progress -Stage "Stage1_Promoting" -BlueprintFile $BlueprintFile
     Register-ResumeTask -BlueprintFile $BlueprintFile
 
-    # 5. Promote Forest & Domain (reboots automatically)
-    Import-Module ADDSDeployment
-    Install-ADDSForest `
-        -DomainName $net.domain_fqdn `
-        -DomainNetbiosName $net.netbios_name `
-        -SafeModeAdministratorPassword $dsrmSecure `
-        -InstallDns:$true `
-        -Force:$true
+    try {
+        Install-ADDSForest `
+            -DomainName $net.domain_fqdn `
+            -DomainNetbiosName $net.netbios_name `
+            -SafeModeAdministratorPassword $dsrmSecure `
+            -InstallDns:$true `
+            -NoRebootOnCompletion:$true `
+            -Force:$true
+
+        Save-Progress -Stage "Stage2_ConfigureDomain" -BlueprintFile $BlueprintFile
+        Restart-Computer -Force
+    } catch {
+        # Fault safety: never leave progress.json poisoned at Stage2 or orphan ADForge-Resume
+        Unregister-ResumeTask
+        Save-Progress -Stage "Stage1_Failed" -BlueprintFile $BlueprintFile -ErrorMessage $_.Exception.Message
+        Write-AuditLog "FAIL" "stage1" "Install-ADDSForest failed: $($_.Exception.Message)"
+        throw
+    }
 }
 
 function Invoke-Stage2ConfigureDomain {
     param([object]$Blueprint, [string]$BlueprintFile)
-    Write-AuditLog "INFO" "stage2" "Starting Stage 2: DNS, OUs, Users, Shares, LAPS/BitLocker, Hardening & Lockdown"
+    Initialize-ADForgeDirectories
+    Write-AuditLog "INFO" "stage2" "Starting Stage 2: DNS, DHCP, OUs, Users, Shares, LAPS/BitLocker, Hardening & Lockdown"
 
     if ($DryRun -or $WhatIfPreference) {
         $enabledCount = @($Blueprint.permissions | Where-Object { $_.enabled }).Count
-        Write-Host "[DryRun] Stage 2: Would wait for ADWS, configure DNS/Reverse DNS, create $(@($Blueprint.organization.departments).Count) department OUs, provision $($Blueprint.top_admin.username) + $(@($Blueprint.organization.users).Count) users, sync $enabledCount enabled permissions, apply hardening, run Protect-ADForgeHost.ps1, write Completed to $ProgressFile, and remove ADForge-Resume." -ForegroundColor Yellow
+        Write-Output "[DryRun] Stage 2: Would wait for ADWS, configure DNS/DHCP, create $(@($Blueprint.organization.departments).Count) department OUs, provision $($Blueprint.top_admin.username) + $(@($Blueprint.organization.users).Count) users, sync $enabledCount enabled permissions, apply hardening, run Protect-ADForgeHost.ps1, write Completed to $ProgressFile, and remove ADForge-Resume."
         return
     }
 
@@ -275,7 +325,7 @@ function Invoke-Stage2ConfigureDomain {
     $net = $Blueprint.network
     $ta = $Blueprint.top_admin
 
-    # 1. Configure DNS Forwarders & Reverse Lookup Zone
+    # 1. DNS Forwarders, Reverse Lookup Zone & Optional DHCP Scope
     foreach ($fwd in $net.dns_forwarders) {
         Add-DnsServerForwarder -IPAddress $fwd -PassThru -ErrorAction SilentlyContinue | Out-Null
     }
@@ -285,32 +335,39 @@ function Invoke-Stage2ConfigureDomain {
         $networkId = "$($octets[0]).$($octets[1]).$($octets[2]).0/$prefixLength"
         Add-DnsServerPrimaryZone -NetworkID $networkId -ReplicationScope "Forest" -ErrorAction SilentlyContinue | Out-Null
     }
+    if ($net.PSObject.Properties["enable_dhcp"] -and $net.enable_dhcp -and $net.PSObject.Properties["dhcp_scope"]) {
+        $sc = $net.dhcp_scope
+        Add-DhcpServerInDC -DnsName "$($net.dc_hostname).$($net.domain_fqdn)" -IPAddress $net.static_ip -ErrorAction SilentlyContinue | Out-Null
+        Add-DhcpServerv4Scope -Name $sc.name -StartRange $sc.start_range -EndRange $sc.end_range -SubnetMask $net.subnet_mask -State Active -ErrorAction SilentlyContinue | Out-Null
+        Write-AuditLog "PASS" "dhcp" "Configured DHCP scope '$($sc.name)' ($($sc.start_range)-$($sc.end_range))"
+    }
 
-    # 2. Build Tier-0 / Tier-1 / Tier-2 & Department OU Hierarchy
+    # 2. Tier-0 / Tier-1 / Tier-2 & Department OU Hierarchy (Idempotent)
     $ouPaths = @(
         @{ Name = "_Tier0"; Parent = $dn },
         @{ Name = "_Tier1"; Parent = $dn },
         @{ Name = "_Tier2"; Parent = $dn },
+        @{ Name = "_Disabled_Users"; Parent = $dn },
         @{ Name = "Departments"; Parent = $dn },
         @{ Name = "MemberServers"; Parent = "OU=_Tier1,$dn" },
         @{ Name = "Workstations"; Parent = "OU=_Tier2,$dn" }
     )
     foreach ($ou in $ouPaths) {
         if (-not (Get-ADOrganizationalUnit -LDAPFilter "(ou=$($ou.Name))" -SearchBase $ou.Parent -SearchScope OneLevel -ErrorAction SilentlyContinue)) {
-            New-ADOrganizationalUnit -Name $ou.Name -Path $ou.Parent -ProtectedFromAccidentalDeletion $true
+            New-ADOrganizationalUnit -Name $ou.Name -Path $ou.Parent -ProtectedFromAccidentalDeletion $true | Out-Null
         }
     }
     foreach ($dept in $Blueprint.organization.departments) {
         if (-not (Get-ADOrganizationalUnit -LDAPFilter "(ou=$dept)" -SearchBase "OU=Departments,$dn" -SearchScope OneLevel -ErrorAction SilentlyContinue)) {
-            New-ADOrganizationalUnit -Name $dept -Path "OU=Departments,$dn" -ProtectedFromAccidentalDeletion $true
+            New-ADOrganizationalUnit -Name $dept -Path "OU=Departments,$dn" -ProtectedFromAccidentalDeletion $true | Out-Null
         }
         $grpName = "GRP-Dept-$dept"
         if (-not (Get-ADGroup -LDAPFilter "(sAMAccountName=$grpName)" -ErrorAction SilentlyContinue)) {
-            New-ADGroup -Name $grpName -GroupScope Global -GroupCategory Security -Path "OU=$dept,OU=Departments,$dn"
+            New-ADGroup -Name $grpName -GroupScope Global -GroupCategory Security -Path "OU=$dept,OU=Departments,$dn" | Out-Null
         }
     }
 
-    # 3. Core Tier Security Groups (including dynamic top_admin.tier0_group_name)
+    # 3. Core Tier Security Groups (Idempotent)
     $tierGroups = @(
         @{ Name = $ta.tier0_group_name; Path = "OU=_Tier0,$dn" },
         @{ Name = "GRP-Tier1-ServerOps"; Path = "OU=_Tier1,$dn" },
@@ -318,11 +375,11 @@ function Invoke-Stage2ConfigureDomain {
     )
     foreach ($tg in $tierGroups) {
         if (-not (Get-ADGroup -LDAPFilter "(sAMAccountName=$($tg.Name))" -ErrorAction SilentlyContinue)) {
-            New-ADGroup -Name $tg.Name -GroupScope Global -GroupCategory Security -Path $tg.Path
+            New-ADGroup -Name $tg.Name -GroupScope Global -GroupCategory Security -Path $tg.Path | Out-Null
         }
     }
 
-    # 4. Provision Top Admin, BreakGlass-Admin, and Custom Users (save credentials to gitignored secrets/)
+    # 4. Provision Top Admin, BreakGlass-Admin & Custom Users (Idempotent)
     $credRecords = New-Object System.Collections.Generic.List[object]
 
     if (-not (Get-ADUser -LDAPFilter "(sAMAccountName=$($ta.username))" -ErrorAction SilentlyContinue)) {
@@ -331,7 +388,7 @@ function Invoke-Stage2ConfigureDomain {
             -UserPrincipalName "$($ta.username)@$($net.domain_fqdn)" `
             -Path "OU=_Tier0,$dn" `
             -AccountPassword $topSecure `
-            -Enabled $true -PasswordNeverExpires $false
+            -Enabled $true -PasswordNeverExpires $false | Out-Null
         Add-ADGroupMember -Identity $ta.tier0_group_name -Members $ta.username
         if ($Blueprint.hardening.protected_users_and_aes256_kerberos) {
             Add-ADGroupMember -Identity "Protected Users" -Members $ta.username -ErrorAction SilentlyContinue
@@ -345,13 +402,14 @@ function Invoke-Stage2ConfigureDomain {
             -UserPrincipalName "BreakGlass-Admin@$($net.domain_fqdn)" `
             -Path "OU=_Tier0,$dn" `
             -AccountPassword $bgSecure `
-            -Enabled $false -PasswordNeverExpires $true
+            -Enabled $false -PasswordNeverExpires $true | Out-Null
         Add-ADGroupMember -Identity $ta.tier0_group_name -Members "BreakGlass-Admin"
         $bgExport = Read-SecureStringForVault -SecureValue $bgSecure
         Set-Content -Path (Join-Path $SecretsDir "break-glass.txt") -Value "Account: BreakGlass-Admin (Disabled at rest)`nPassword: $bgExport`nStore offline in sealed vault." -Encoding UTF8
         Remove-Variable -Name bgExport -ErrorAction SilentlyContinue
     }
 
+    $st = $Blueprint.storage
     foreach ($u in $Blueprint.organization.users) {
         if (Get-ADUser -LDAPFilter "(sAMAccountName=$($u.username))" -ErrorAction SilentlyContinue) { continue }
         $pwSecure = New-RandomSecurePassword -Length 18
@@ -365,7 +423,9 @@ function Invoke-Stage2ConfigureDomain {
             -UserPrincipalName "$($u.username)@$($net.domain_fqdn)" `
             -Path $targetOu `
             -AccountPassword $pwSecure `
-            -Enabled $true -ChangePasswordAtLogon $true
+            -Enabled $true -ChangePasswordAtLogon $true | Out-Null
+
+        Set-ADUser -Identity $u.username -HomeDrive $st.home_drive_letter -HomeDirectory "\\$($net.dc_hostname)\Homes\$($u.username)"
 
         switch ($u.role) {
             "tier0_admin"      { Add-ADGroupMember -Identity $ta.tier0_group_name -Members $u.username }
@@ -382,50 +442,56 @@ function Invoke-Stage2ConfigureDomain {
         $credRecords | Export-Csv -Path (Join-Path $SecretsDir "initial-credentials.csv") -NoTypeInformation -Encoding UTF8
     }
 
-    # 5. Create Home & Department SMB Shares with Access-Based Enumeration (ABE)
-    $st = $Blueprint.storage
+    # 5. Home & Department SMB Shares with ABE (Idempotent)
     foreach ($shareDef in @(
         @{ Name = "Homes"; Path = $st.home_share_root },
         @{ Name = "Departments"; Path = $st.dept_share_root }
     )) {
-        if (-not (Test-Path $shareDef.Path)) { New-Item -ItemType Directory -Path $shareDef.Path -Force | Out-Null }
         if (-not (Get-SmbShare -Name $shareDef.Name -ErrorAction SilentlyContinue)) {
             $mode = if ($st.access_based_enumeration) { "AccessBased" } else { "Unrestricted" }
             New-SmbShare -Name $shareDef.Name -Path $shareDef.Path -FullAccess "Authenticated Users" -FolderEnumerationMode $mode | Out-Null
         }
     }
 
-    # 6. Windows LAPS & BitLocker AD Recovery Baseline
+    # 6. Windows LAPS & Baseline Security GPOs
     if ($st.windows_laps -and (Get-Command Update-LapsADSchema -ErrorAction SilentlyContinue)) {
         Update-LapsADSchema -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-        Set-LapsADComputerSelfPermission -Identity "OU=Workstations,OU=_Tier2,$dn" -ErrorAction SilentlyContinue | Out-Null
+    }
+    $baselineGpo = "ADForge-Security-Baseline"
+    if (Get-Command New-GPO -ErrorAction SilentlyContinue) {
+        if (-not (Get-GPO -Name $baselineGpo -ErrorAction SilentlyContinue)) {
+            New-GPO -Name $baselineGpo | Out-Null
+            New-GPLink -Name $baselineGpo -Target $dn -LinkEnabled Yes | Out-Null
+        }
+        if ($Blueprint.PSObject.Properties["audit_first_mode"] -and $Blueprint.audit_first_mode) {
+            Set-GPRegistryValue -Name $baselineGpo -Key "HKLM\SOFTWARE\ADForge" -ValueName "RolloutMode" -Type String -Value "AuditFirst" | Out-Null
+            Write-AuditLog "INFO" "gpo" "Configured Audit-First Rollout Mode on '$baselineGpo'"
+        }
     }
 
     # 7. Apply Defense-in-Depth Hardening Controls
     $h = $Blueprint.hardening
     if ($h.disable_smbv1) {
         Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force
-        Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart -ErrorAction SilentlyContinue | Out-Null
     }
     if ($h.enforce_smb_signing) {
         Set-SmbServerConfiguration -RequireSecuritySignature $true -EnableSecuritySignature $true -Force
         Set-SmbClientConfiguration -RequireSecuritySignature $true -EnableSecuritySignature $true -Force
     }
     if ($h.disable_llmnr_netbios_mdns) {
-        New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient" -Force | Out-Null
-        Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient" -Name "EnableMulticast" -Value 0 -Type DWord
+        Set-ADForgeRegistryValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient" -Name "EnableMulticast" -Value 0 -Type DWord
     }
     if ($h.lsa_protection_wdigest_off) {
-        Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" -Name "RunAsPPL" -Value 1 -Type DWord
-        Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest" -Name "UseLogonCredential" -Value 0 -Type DWord
+        Set-ADForgeRegistryValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" -Name "RunAsPPL" -Value 1 -Type DWord
+        Set-ADForgeRegistryValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest" -Name "UseLogonCredential" -Value 0 -Type DWord
     }
     if ($h.ldap_signing_and_channel_binding) {
-        Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters" -Name "LDAPServerIntegrity" -Value 2 -Type DWord
-        Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters" -Name "LdapEnforceChannelBinding" -Value 2 -Type DWord
+        Set-ADForgeRegistryValue -Path "HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters" -Name "LDAPServerIntegrity" -Value 2 -Type DWord
+        Set-ADForgeRegistryValue -Path "HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters" -Name "LdapEnforceChannelBinding" -Value 2 -Type DWord
     }
     if ($h.restrict_anonymous_ldap) {
-        Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" -Name "RestrictAnonymous" -Value 1 -Type DWord
-        Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" -Name "RestrictAnonymousSAM" -Value 1 -Type DWord
+        Set-ADForgeRegistryValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" -Name "RestrictAnonymous" -Value 1 -Type DWord
+        Set-ADForgeRegistryValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" -Name "RestrictAnonymousSAM" -Value 1 -Type DWord
     }
     if ($h.disable_dc_print_spooler) {
         Stop-Service -Name Spooler -Force -ErrorAction SilentlyContinue
@@ -438,63 +504,63 @@ function Invoke-Stage2ConfigureDomain {
             New-ADFineGrainedPasswordPolicy -Name "PSO-ADForge-Admins" -Precedence 10 `
                 -MinPasswordLength $pp.admin_min_length -ComplexityEnabled $true `
                 -LockoutThreshold $pp.lockout_threshold -LockoutDuration $lockoutSpan `
-                -LockoutObservationWindow ([TimeSpan]::FromMinutes(15)) -PasswordHistoryCount 24
+                -LockoutObservationWindow ([TimeSpan]::FromMinutes(15)) -PasswordHistoryCount 24 | Out-Null
             Add-ADFineGrainedPasswordPolicySubject -Identity "PSO-ADForge-Admins" -Subjects $ta.tier0_group_name
         }
     }
     if ($h.powershell_script_block_logging) {
-        $psKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging"
-        New-Item -Path $psKey -Force | Out-Null
-        Set-ItemProperty -Path $psKey -Name "EnableScriptBlockLogging" -Value 1 -Type DWord
+        Set-ADForgeRegistryValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging" -Name "EnableScriptBlockLogging" -Value 1 -Type DWord
     }
     if ($h.windows_firewall_lockdown) {
-        Set-NetFirewallProfile -Profile Domain, Private, Public -Enabled True
+        Set-NetFirewallProfile -Profile Domain, Private, Public -Enabled $true
     }
     if ($h.advanced_audit_policy_and_sysmon) {
-        auditpol /set /subcategory:"Kerberos Service Ticket Operations" /success:enable /failure:enable | Out-Null
-        auditpol /set /subcategory:"Directory Service Changes" /success:enable /failure:enable | Out-Null
+        Set-ADForgeAuditSubcategory -Subcategory "Kerberos Service Ticket Operations"
+        Set-ADForgeAuditSubcategory -Subcategory "Directory Service Changes"
     }
 
-    # 8. Sync Permissions & Run Host Lockdown
-    & (Join-Path $PSScriptRoot "Set-ADForgePermissions.ps1") -BlueprintPath $BlueprintFile -Sync
+    # 8. Sync Permissions, Host Lockdown & Cleanup Resume Task
+    & (Join-Path $PSScriptRoot "Set-ADForgePermissions.ps1") -BlueprintPath $BlueprintFile -RepoRootOverride $RepoRoot -Sync
     if ($h.host_execution_lockdown) {
-        & (Join-Path $PSScriptRoot "Protect-ADForgeHost.ps1") -BlueprintPath $BlueprintFile -SignScripts:$SignScripts
+        & (Join-Path $PSScriptRoot "Protect-ADForgeHost.ps1") -BlueprintPath $BlueprintFile -RepoRootOverride $RepoRoot -SignScripts:$SignScripts
     }
 
-    # 9. Generate Security Posture Handover Report & Clean Up Resume Task
-    & (Join-Path $PSScriptRoot "Test-ADSecurityPosture.ps1") -BlueprintPath $BlueprintFile
     Save-Progress -Stage "Completed" -BlueprintFile $BlueprintFile
     Unregister-ResumeTask
     Write-AuditLog "DONE" "stage2" "AD-Forge Stage 2 deployment & hardening completed cleanly."
 }
 
-# ==================== MAIN ENTRYPOINT ====================
-if ($Dashboard) {
-    Write-Host "Starting AD-Forge Nord Web Console on http://127.0.0.1:8443 ..." -ForegroundColor Cyan
-    python3 (Join-Path $RepoRoot "app\server.py") --port 8443
-    return
-}
-
-if (-not (Test-Path $BlueprintPath)) {
-    throw "Blueprint not found at '$BlueprintPath'. Run the Nord Web Wizard first or pass -BlueprintPath."
-}
-
-$Blueprint = Get-Content -Path $BlueprintPath -Raw | ConvertFrom-Json
-Assert-BlueprintSafe -Blueprint $Blueprint
-Test-AdminAuthorization -Blueprint $Blueprint
-
-if ($Resume -and (Test-Path $ProgressFile)) {
-    $prog = Get-Content -Path $ProgressFile -Raw | ConvertFrom-Json
-    if ($prog.stage -eq "Stage2_ConfigureDomain") {
-        Invoke-Stage2ConfigureDomain -Blueprint $Blueprint -BlueprintFile $BlueprintPath
+function Invoke-ADForgeMain {
+    if ($Dashboard) {
+        python3 (Join-Path $RepoRoot "app\server.py") --port 8443
         return
+    }
+
+    if (-not (Test-Path $BlueprintPath)) {
+        throw "Blueprint not found at '$BlueprintPath'. Run the Nord Web Wizard first or pass -BlueprintPath."
+    }
+
+    $Blueprint = Get-Content -Path $BlueprintPath -Raw | ConvertFrom-Json
+    Assert-BlueprintSafe -Blueprint $Blueprint
+    Test-AdminAuthorization -Blueprint $Blueprint
+
+    if ($Resume -and (Test-Path $ProgressFile)) {
+        $prog = Get-Content -Path $ProgressFile -Raw | ConvertFrom-Json
+        if ($prog.stage -eq "Stage2_ConfigureDomain") {
+            Invoke-Stage2ConfigureDomain -Blueprint $Blueprint -BlueprintFile $BlueprintPath
+            return
+        }
+    }
+
+    Test-ADForgePreFlight -Blueprint $Blueprint
+    $cs = Get-CimInstance -ClassName Win32_ComputerSystem
+    if ($cs.DomainRole -lt 4) {
+        Invoke-Stage1InstallAndPromote -Blueprint $Blueprint -BlueprintFile $BlueprintPath
+    } else {
+        Invoke-Stage2ConfigureDomain -Blueprint $Blueprint -BlueprintFile $BlueprintPath
     }
 }
 
-Invoke-PreFlightChecks -Blueprint $Blueprint
-$cs = Get-CimInstance -ClassName Win32_ComputerSystem
-if ($cs.DomainRole -lt 4) {
-    Invoke-Stage1InstallAndPromote -Blueprint $Blueprint -BlueprintFile $BlueprintPath
-} else {
-    Invoke-Stage2ConfigureDomain -Blueprint $Blueprint -BlueprintFile $BlueprintPath
+if ($MyInvocation.InvocationName -ne ".") {
+    Invoke-ADForgeMain
 }

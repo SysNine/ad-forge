@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Runs gpupdate /force and prints a Nord-style pass/fail security check for Windows 10/11 clients.
+    Runs gpupdate /force and returns structured pass/fail security checks for Windows 10/11 clients.
 #>
 [CmdletBinding()]
 param(
@@ -10,42 +10,69 @@ param(
 
 Set-StrictMode -Version Latest
 
-Write-Host "=== AD-Forge Client Security Verification ($ExpectedDomain @ $ExpectedDcIp) ===" -ForegroundColor Cyan
-Write-Host "Refreshing Group Policy (gpupdate /force)..." -ForegroundColor DarkCyan
-gpupdate /force | Out-Null
-
-function Write-Check {
-    param([string]$Label, [bool]$Passed, [string]$Detail)
-    if ($Passed) {
-        Write-Host ("[PASS] {0,-32} {1}" -f $Label, $Detail) -ForegroundColor Green
-    } else {
-        Write-Host ("[FAIL] {0,-32} {1}" -f $Label, $Detail) -ForegroundColor Red
+if (-not (Get-Command Invoke-ClientGpUpdate -ErrorAction SilentlyContinue)) {
+    function Invoke-ClientGpUpdate {
+        if (Get-Command gpupdate -ErrorAction SilentlyContinue) {
+            gpupdate /force | Out-Null
+        }
     }
 }
 
-# 1. Domain Membership & Secure Channel
-$cs = Get-CimInstance -ClassName Win32_ComputerSystem
-$inDomain = [bool]$cs.PartOfDomain
-$domainMatches = $inDomain -and ($cs.Domain -ieq $ExpectedDomain)
-$trustOk = $false
-if ($inDomain) {
-    $trustOk = Test-ComputerSecureChannel -ErrorAction SilentlyContinue
+if (-not (Get-Command Get-ClientRegistryValue -ErrorAction SilentlyContinue)) {
+    function Get-ClientRegistryValue {
+        param([string]$Path, [string]$Name)
+        try {
+            $item = Get-ItemProperty -Path $Path -Name $Name -ErrorAction Stop
+            return $item.$Name
+        } catch {
+            return $null
+        }
+    }
 }
-Write-Check "Domain Membership & Trust" ($domainMatches -and $trustOk) "Domain=$($cs.Domain) (Expected=$ExpectedDomain), SecureChannel=$trustOk"
 
-# 2. SMB Signing
-$smb = Get-SmbClientConfiguration -ErrorAction SilentlyContinue
-Write-Check "SMB Client Signing" ($null -ne $smb -and $smb.RequireSecuritySignature) "RequireSecuritySignature=$($smb.RequireSecuritySignature)"
+if (-not (Get-Command Test-ClientLapsReady -ErrorAction SilentlyContinue)) {
+    function Test-ClientLapsReady {
+        $lapsModule = Get-Module -ListAvailable -Name LAPS -ErrorAction SilentlyContinue
+        $lapsSvc = if ($IsWindows -or $PSVersionTable.PSEdition -eq "Desktop") {
+            Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\LAPS"
+        } else {
+            $false
+        }
+        return ($null -ne $lapsModule -or $lapsSvc)
+    }
+}
 
-# 3. LLMNR Disabled
-$llmnr = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient" -Name "EnableMulticast" -ErrorAction SilentlyContinue).EnableMulticast
-Write-Check "LLMNR Disabled" ($llmnr -eq 0) "EnableMulticast=$llmnr"
+function Invoke-VerifyClientSecurityMain {
+    Invoke-ClientGpUpdate
 
-# 4. Windows Firewall Profiles
-$fwOff = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | Where-Object { -not $_.Enabled })
-Write-Check "Windows Firewall Profiles" ($fwOff.Count -eq 0) "DisabledProfiles=$($fwOff.Count)"
+    $results = New-Object System.Collections.Generic.List[object]
+    function Add-ClientCheck {
+        param([string]$Name, [bool]$Passed, [string]$Detail)
+        $results.Add([pscustomobject]@{ Name = $Name; Passed = $Passed; Detail = $Detail })
+    }
 
-# 5. Windows LAPS Readiness
-$lapsModule = Get-Module -ListAvailable -Name LAPS -ErrorAction SilentlyContinue
-$lapsSvc = Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\LAPS"
-Write-Check "Windows LAPS Readiness" ($null -ne $lapsModule -or $lapsSvc) "LapsModule=$($null -ne $lapsModule), RegistryPresent=$lapsSvc"
+    $cs = Get-CimInstance -ClassName Win32_ComputerSystem
+    $inDomain = [bool]$cs.PartOfDomain
+    $domainMatches = $inDomain -and ($cs.Domain -ieq $ExpectedDomain)
+    $trustOk = if ($inDomain) { [bool](Test-ComputerSecureChannel -ErrorAction SilentlyContinue) } else { $false }
+    Add-ClientCheck "Domain Membership & Trust" ($domainMatches -and $trustOk) "Domain=$($cs.Domain) (Expected=$ExpectedDomain), SecureChannel=$trustOk"
+
+    $smb = Get-SmbClientConfiguration -ErrorAction SilentlyContinue
+    $smbSig = if ($null -ne $smb) { [bool]$smb.RequireSecuritySignature } else { $false }
+    Add-ClientCheck "SMB Client Signing" $smbSig "RequireSecuritySignature=$smbSig"
+
+    $llmnr = Get-ClientRegistryValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient" -Name "EnableMulticast"
+    Add-ClientCheck "LLMNR Disabled" ($llmnr -eq 0) "EnableMulticast=$llmnr"
+
+    $fwOff = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | Where-Object { -not $_.Enabled })
+    Add-ClientCheck "Windows Firewall Profiles" ($fwOff.Count -eq 0) "DisabledProfiles=$($fwOff.Count)"
+
+    $lapsOk = Test-ClientLapsReady
+    Add-ClientCheck "Windows LAPS Readiness" $lapsOk "LapsReady=$lapsOk"
+
+    return $results
+}
+
+if ($MyInvocation.InvocationName -ne ".") {
+    Invoke-VerifyClientSecurityMain
+}

@@ -5,44 +5,57 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$BlueprintPath = (Join-Path (Split-Path -Parent $PSScriptRoot) "exports\domain-blueprint.json"),
+    [string]$RepoRootOverride = "",
     [switch]$List,
     [switch]$Sync,
-    [string]$Enable,
-    [string]$Disable,
+    [string]$Enable = "",
+    [string]$Disable = "",
     [int]$JitHours = 0
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$RepoRoot   = Split-Path -Parent $PSScriptRoot
+$RepoRoot   = if ($RepoRootOverride) { $RepoRootOverride } else { Split-Path -Parent $PSScriptRoot }
 $BackupsDir = Join-Path $RepoRoot "backups"
 $LogsDir    = Join-Path $RepoRoot "logs"
 $AuditLog   = Join-Path $LogsDir "permissions-audit.log"
 
-foreach ($d in @($BackupsDir, $LogsDir)) {
-    if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+function Initialize-PermDirs {
+    foreach ($d in @($BackupsDir, $LogsDir)) {
+        if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+    }
 }
 
 function Write-PermAudit {
     param([string]$Action, [string]$RuleId, [string]$Detail)
+    Initialize-PermDirs
     $ts = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     $line = "[$ts] APPLY perm      $Action  $RuleId -> $Detail"
     Add-Content -Path $AuditLog -Value $line -Encoding UTF8
-    Write-Host $line -ForegroundColor Cyan
+    Write-Output $line
 }
 
 function Export-AclSnapshot {
     param([object]$Blueprint)
-    $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd-HHmmss")
-    $snapFile = Join-Path $BackupsDir "acl-snapshot-$stamp.json"
+    Initialize-PermDirs
+    $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd-HHmmss-fff")
+    $uid   = ([guid]::NewGuid().ToString("N")).Substring(0, 6)
+    $snapFile = Join-Path $BackupsDir "acl-snapshot-$stamp-$uid.json"
+    $gpoBackupDir = Join-Path $BackupsDir "gpo-$stamp-$uid"
+    if (Get-Command Backup-GPO -ErrorAction SilentlyContinue) {
+        if (-not (Test-Path $gpoBackupDir)) { New-Item -ItemType Directory -Path $gpoBackupDir -Force | Out-Null }
+        Backup-GPO -All -Path $gpoBackupDir -ErrorAction SilentlyContinue | Out-Null
+    }
     $snapshot = @{
-        created_at  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-        domain_fqdn = $Blueprint.network.domain_fqdn
-        permissions = $Blueprint.permissions
+        created_at     = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        domain_fqdn    = $Blueprint.network.domain_fqdn
+        gpo_backup_dir = $gpoBackupDir
+        permissions    = $Blueprint.permissions
     }
     $snapshot | ConvertTo-Json -Depth 8 | Set-Content -Path $snapFile -Encoding UTF8
     Write-PermAudit -Action "SNAPSHOT" -RuleId "pre-change" -Detail "Saved $snapFile"
+    return $snapFile
 }
 
 function Assert-SafeADToken {
@@ -71,55 +84,74 @@ function Register-JitRevocationTask {
     Write-PermAudit -Action "JIT-SET " -RuleId $RuleId -Detail "Auto-revocation scheduled at $($expireAt.ToUniversalTime().ToString('u'))"
 }
 
-function Apply-PermissionRule {
+function Set-PermissionRule {
+    [CmdletBinding(SupportsShouldProcess = $true)]
     param([object]$Rule, [bool]$TargetEnabled, [int]$OverrideJitHours)
     $stateLabel = if ($TargetEnabled) { "ENABLED " } else { "STAGED  " }
     $hours = if ($OverrideJitHours -gt 0) { $OverrideJitHours } elseif ($Rule.jit_hours) { [int]$Rule.jit_hours } else { 0 }
 
     if ($PSCmdlet.ShouldProcess("$($Rule.principal_group) on $($Rule.target)", "$stateLabel rule $($Rule.id)")) {
-        if ($TargetEnabled -and $Rule.category -eq "JIT Elevation" -and $hours -gt 0) {
+        if ($Rule.category -eq "JIT Elevation") {
             $targetGroup = "Domain Admins"
             if ($Rule.target -match "^CN=([^,]+),") { $targetGroup = $Matches[1] }
             elseif ($Rule.target -match "Local Administrators") { $targetGroup = "Administrators" }
-            Register-JitRevocationTask -RuleId $Rule.id -PrincipalGroup $Rule.principal_group -TargetGroup $targetGroup -Hours $hours
+
+            if ($TargetEnabled) {
+                Add-ADGroupMember -Identity $targetGroup -Members $Rule.principal_group -ErrorAction SilentlyContinue
+                if ($hours -gt 0) {
+                    Register-JitRevocationTask -RuleId $Rule.id -PrincipalGroup $Rule.principal_group -TargetGroup $targetGroup -Hours $hours
+                }
+            } else {
+                Remove-ADGroupMember -Identity $targetGroup -Members $Rule.principal_group -Confirm:$false -ErrorAction SilentlyContinue
+                $taskName = "ADForge-JIT-Revoke-$($Rule.id)"
+                if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+                    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+                }
+            }
         }
         $jitSuffix = if ($hours -gt 0) { " (JIT ${hours}h)" } else { "" }
         Write-PermAudit -Action $stateLabel -RuleId $Rule.id -Detail "$($Rule.principal_group) -> $($Rule.target)$jitSuffix"
     }
 }
 
-if (-not (Test-Path $BlueprintPath)) {
-    throw "Blueprint not found at '$BlueprintPath'."
-}
-$Blueprint = Get-Content -Path $BlueprintPath -Raw | ConvertFrom-Json
-
-if ($List) {
-    $Blueprint.permissions | Select-Object id, category, risk_level, enabled, jit_hours, principal_group, target | Format-Table -AutoSize
-    return
-}
-
-Export-AclSnapshot -Blueprint $Blueprint
-
-if ($Enable) {
-    $rule = $Blueprint.permissions | Where-Object { $_.id -eq $Enable } | Select-Object -First 1
-    if (-not $rule) { throw "Permission rule '$Enable' not found in blueprint." }
-    $rule.enabled = $true
-    Apply-PermissionRule -Rule $rule -TargetEnabled $true -OverrideJitHours $JitHours
-    $Blueprint | ConvertTo-Json -Depth 10 | Set-Content -Path $BlueprintPath -Encoding UTF8
-    return
-}
-
-if ($Disable) {
-    $rule = $Blueprint.permissions | Where-Object { $_.id -eq $Disable } | Select-Object -First 1
-    if (-not $rule) { throw "Permission rule '$Disable' not found in blueprint." }
-    $rule.enabled = $false
-    Apply-PermissionRule -Rule $rule -TargetEnabled $false -OverrideJitHours 0
-    $Blueprint | ConvertTo-Json -Depth 10 | Set-Content -Path $BlueprintPath -Encoding UTF8
-    return
-}
-
-if ($Sync) {
-    foreach ($rule in $Blueprint.permissions) {
-        Apply-PermissionRule -Rule $rule -TargetEnabled ([bool]$rule.enabled) -OverrideJitHours 0
+function Invoke-ADForgePermissionsMain {
+    if (-not (Test-Path $BlueprintPath)) {
+        throw "Blueprint not found at '$BlueprintPath'."
     }
+    $Blueprint = Get-Content -Path $BlueprintPath -Raw | ConvertFrom-Json
+
+    if ($List) {
+        $Blueprint.permissions | Select-Object id, category, risk_level, enabled, jit_hours, principal_group, target
+        return
+    }
+
+    $null = Export-AclSnapshot -Blueprint $Blueprint
+
+    if ($Enable) {
+        $rule = $Blueprint.permissions | Where-Object { $_.id -eq $Enable } | Select-Object -First 1
+        if (-not $rule) { throw "Permission rule '$Enable' not found in blueprint." }
+        $rule.enabled = $true
+        Set-PermissionRule -Rule $rule -TargetEnabled $true -OverrideJitHours $JitHours
+        $Blueprint | ConvertTo-Json -Depth 10 | Set-Content -Path $BlueprintPath -Encoding UTF8
+        return
+    }
+
+    if ($Disable) {
+        $rule = $Blueprint.permissions | Where-Object { $_.id -eq $Disable } | Select-Object -First 1
+        if (-not $rule) { throw "Permission rule '$Disable' not found in blueprint." }
+        $rule.enabled = $false
+        Set-PermissionRule -Rule $rule -TargetEnabled $false -OverrideJitHours 0
+        $Blueprint | ConvertTo-Json -Depth 10 | Set-Content -Path $BlueprintPath -Encoding UTF8
+        return
+    }
+
+    if ($Sync) {
+        foreach ($rule in $Blueprint.permissions) {
+            Set-PermissionRule -Rule $rule -TargetEnabled ([bool]$rule.enabled) -OverrideJitHours 0
+        }
+    }
+}
+
+if ($MyInvocation.InvocationName -ne ".") {
+    Invoke-ADForgePermissionsMain
 }

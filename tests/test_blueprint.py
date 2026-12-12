@@ -188,6 +188,7 @@ def test_all_powershell_scripts_present() -> None:
         PROJECT_ROOT / "server" / "Restore-ADForgeSnapshot.ps1",
         PROJECT_ROOT / "server" / "Protect-ADForgeHost.ps1",
         PROJECT_ROOT / "server" / "Test-ADSecurityPosture.ps1",
+        PROJECT_ROOT / "server" / "Invoke-ADUserLifecycle.ps1",
         PROJECT_ROOT / "client" / "Join-Domain.ps1",
         PROJECT_ROOT / "client" / "Verify-ClientSecurity.ps1",
         PROJECT_ROOT / "client" / "Unjoin-Cleanup.ps1",
