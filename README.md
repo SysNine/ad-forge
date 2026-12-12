@@ -151,3 +151,11 @@ pytest -v
 # PowerShell 7+ with Pester v5.5+
 Invoke-Pester -Path ./tests/pester/ADForge.Emulation.Tests.ps1 -Output Detailed
 ```
+
+---
+
+## Disclaimer & Trademark Notice
+
+- **Use at Your Own Risk:** This software is provided **"as is"**, without warranty of any kind, strictly for homelab, educational, and testing purposes. Always take full VM/system snapshots and validate every blueprint in an isolated lab environment before running against any live infrastructure.
+- **Trademarks:** Microsoft, Windows, Windows Server, Active Directory, and PowerShell are registered trademarks of Microsoft Corporation. `ad-forge` is an independent open-source project and is not affiliated with, sponsored by, or endorsed by Microsoft.
+- **License:** Released under the [MIT License](LICENSE) — Copyright (c) 2026 `SysNine`.
