@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- ADFORGE_TOKEN_META -->
+  <title>AD-Forge · Nord Active Directory Wizard &amp; Admin Console</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">AF</div>
+      <div>
+        <h1>AD-Forge</h1>
+        <span>SysNine · Windows Server 2022 Hardened AD Console</span>
+      </div>
+    </div>
+
+    <div class="mode-toggle" role="tablist" aria-label="Workspace mode">
+      <button class="mode-btn active" id="mode-wizard-btn" data-mode="wizard">Setup Wizard</button>
+      <button class="mode-btn" id="mode-console-btn" data-mode="console">Live Admin Console Preview</button>
+    </div>
+
+    <div class="top-status">
+      <span class="status-dot"></span>
+      <span id="top-domain-label">corp.local · 127.0.0.1 Token Auth</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ==================== SETUP WIZARD VIEW ==================== -->
+    <section id="view-wizard">
+      <nav class="stepper" id="wizard-stepper">
+        <button class="step-tab active" data-step="1">
+          <div class="step-head"><span class="step-num">1</span><span class="step-label">Scenario, Admin &amp; Net</span></div>
+          <div class="step-sub">Top Admin, FQDN &amp; DNS</div>
+        </button>
+        <button class="step-tab" data-step="2">
+          <div class="step-head"><span class="step-num">2</span><span class="step-label">Org, Users &amp; Storage</span></div>
+          <div class="step-sub">OUs, Users, V:/S:, LAPS</div>
+        </button>
+        <button class="step-tab" data-step="3">
+          <div class="step-head"><span class="step-num">3</span><span class="step-label">Permissions &amp; JIT</span></div>
+          <div class="step-sub">Custom Rules &amp; Blast Radius</div>
+        </button>
+        <button class="step-tab" data-step="4">
+          <div class="step-head"><span class="step-num">4</span><span class="step-label">Defense-in-Depth</span></div>
+          <div class="step-sub">13 Hardening Controls</div>
+        </button>
+        <button class="step-tab" data-step="5">
+          <div class="step-head"><span class="step-num">5</span><span class="step-label">Review &amp; Export</span></div>
+          <div class="step-sub">Blueprint + ZIP Bundle</div>
+        </button>
+      </nav>
+
+      <!-- Step 1 -->
+      <div class="wizard-step" id="step-1">
+        <div class="card">
+          <div class="section-title">Step 1 — Choose Scenario Pack</div>
+          <p class="section-desc">Starting templates that pre-fill sensible defaults while keeping every field 100% customizable.</p>
+          <div class="grid-3" id="scenario-cards"></div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">Custom Top Admin (Tier-0 Control Plane)</div>
+          <p class="section-desc">Define your exact Tier-0 administrator account and security group name — no hardcoded defaults.</p>
+          <div class="form-grid" style="margin-bottom:14px;">
+            <label class="field">Top Admin Username
+              <input type="text" id="ta-username" value="adforge-admin" />
+            </label>
+            <label class="field">Top Admin Display Name
+              <input type="text" id="ta-display" value="AD-Forge Tier-0 Admin" />
+            </label>
+            <label class="field">Tier-0 Admin Group Name
+              <input type="text" id="ta-group" value="GRP-Tier0-ADForgeAdmins" />
+            </label>
+          </div>
+          <div class="toggle-row" style="border-color: var(--nord13);">
+            <div class="toggle-info">
+              <strong>Generate Separate Offline BreakGlass-Admin Account</strong>
+              <small>Creates an isolated emergency account in OU=_Tier0 saved to gitignored <code>secrets/break-glass.txt</code>.</small>
+            </div>
+            <label class="switch"><input type="checkbox" id="ta-breakglass" checked /><span class="slider"></span></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">Domain &amp; Network Configuration</div>
+          <div class="form-grid" style="margin-bottom:14px;">
+            <label class="field">Domain FQDN
+              <input type="text" id="net-fqdn" value="corp.local" />
+            </label>
+            <label class="field">NetBIOS Name
+              <input type="text" id="net-netbios" value="CORP" maxlength="15" />
+            </label>
+            <label class="field">Server Hostname
+              <input type="text" id="net-dc" value="DC01" />
+            </label>
+            <label class="field">Static DC IPv4
+              <input type="text" id="net-ip" value="192.168.10.10" />
+            </label>
+            <label class="field">Subnet Mask
+              <input type="text" id="net-mask" value="255.255.255.0" />
+            </label>
+            <label class="field">Default Gateway
+              <input type="text" id="net-gw" value="192.168.10.1" />
+            </label>
+            <label class="field">Upstream DNS Forwarders
+              <input type="text" id="net-dns" value="1.1.1.1, 9.9.9.9" />
+            </label>
+          </div>
+          <div class="toggle-row">
+            <div class="toggle-info">
+              <strong>Create Reverse DNS Lookup Zone (PTR)</strong>
+              <small>Automatically creates the AD-integrated reverse lookup zone matching your static IP subnet.</small>
+            </div>
+            <label class="switch"><input type="checkbox" id="net-rdns" checked /><span class="slider"></span></label>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 2 -->
+      <div class="wizard-step hidden" id="step-2">
+        <div class="card">
+          <div class="section-title">Step 2 — Department / OU Editor</div>
+          <p class="section-desc">Add, rename, or delete department OUs. Each department receives its own security group and ABE-protected SMB share folder.</p>
+          <div class="dept-chips" id="dept-chips"></div>
+          <div class="inline-add">
+            <input type="text" id="new-dept-input" placeholder="Add department (e.g. DevOps)" style="flex:1;" />
+            <button class="btn" id="add-dept-btn">Add Department</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">Custom User Builder (Individual or Bulk Pattern)</div>
+          <p class="section-desc">Add specific users manually or bulk-generate users using any naming pattern (e.g., <code>dev-{n}</code>).</p>
+
+          <div class="grid-2" style="margin-bottom:16px;">
+            <div class="card-elevated">
+              <div style="font-size:0.82rem; font-weight:700; color:var(--nord8); margin-bottom:10px;">Add Individual User</div>
+              <div class="form-grid" style="margin-bottom:10px;">
+                <label class="field">Username
+                  <input type="text" id="u-username" placeholder="j.smith" />
+                </label>
+                <label class="field">Display Name
+                  <input type="text" id="u-display" placeholder="J. Smith" />
+                </label>
+                <label class="field">Department
+                  <select id="u-dept"></select>
+                </label>
+                <label class="field">Role Tier
+                  <select id="u-role">
+                    <option value="standard_staff">Standard Staff</option>
+                    <option value="tier2_helpdesk">Tier-2 Helpdesk</option>
+                    <option value="tier1_server_ops">Tier-1 Server Ops</option>
+                    <option value="tier0_admin">Tier-0 Admin</option>
+                  </select>
+                </label>
+              </div>
+              <button class="btn btn-sm btn-primary" id="add-user-btn">+ Add User</button>
+            </div>
+
+            <div class="card-elevated">
+              <div style="font-size:0.82rem; font-weight:700; color:var(--nord8); margin-bottom:10px;">Bulk User Generator</div>
+              <div class="form-grid" style="margin-bottom:10px;">
+                <label class="field">Pattern (use {n})
+                  <input type="text" id="bulk-pattern" value="staff-{n}" />
+                </label>
+                <label class="field">Count
+                  <input type="number" id="bulk-count" min="1" max="50" value="3" />
+                </label>
+                <label class="field">Department
+                  <select id="bulk-dept"></select>
+                </label>
+                <label class="field">Role Tier
+                  <select id="bulk-role">
+                    <option value="standard_staff">Standard Staff</option>
+                    <option value="tier2_helpdesk">Tier-2 Helpdesk</option>
+                    <option value="tier1_server_ops">Tier-1 Server Ops</option>
+                    <option value="tier0_admin">Tier-0 Admin</option>
+                  </select>
+                </label>
+              </div>
+              <button class="btn btn-sm" id="bulk-gen-btn">Generate Users</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Username</th>
+                  <th>Display Name</th>
+                  <th>Department</th>
+                  <th>Role</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="users-roster-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">Storage Shares, Windows LAPS &amp; BitLocker Recovery</div>
+          <div class="form-grid" style="margin-bottom: 16px;">
+            <label class="field">Home Drive Letter
+              <input type="text" id="store-home-letter" value="V:" />
+            </label>
+            <label class="field">Home Share Root Path
+              <input type="text" id="store-home-root" value="C:\Shares\Homes" />
+            </label>
+            <label class="field">Department Drive Letter
+              <input type="text" id="store-dept-letter" value="S:" />
+            </label>
+            <label class="field">Department Share Root Path
+              <input type="text" id="store-dept-root" value="C:\Shares\Departments" />
+            </label>
+          </div>
+          <div class="grid-3">
+            <div class="toggle-row">
+              <div class="toggle-info">
+                <strong>Access-Based Enumeration (ABE)</strong>
+                <small>Hide S: department folders users lack NTFS access to.</small>
+              </div>
+              <label class="switch"><input type="checkbox" id="store-abe" checked /><span class="slider"></span></label>
+            </div>
+            <div class="toggle-row">
+              <div class="toggle-info">
+                <strong>Windows LAPS</strong>
+                <small>Rotate unique local admin passwords &amp; store encrypted in AD.</small>
+              </div>
+              <label class="switch"><input type="checkbox" id="store-laps" checked /><span class="slider"></span></label>
+            </div>
+            <div class="toggle-row">
+              <div class="toggle-info">
+                <strong>BitLocker AD Recovery Escrow</strong>
+                <small>Require TPM recovery key backup to AD before encryption.</small>
+              </div>
+              <label class="switch"><input type="checkbox" id="store-bitlocker" checked /><span class="slider"></span></label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 3 -->
+      <div class="wizard-step hidden" id="step-3">
+        <div class="card">
+          <div class="section-title">
+            <span>Step 3 — Interactive Permissions &amp; Delegation Control Center</span>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button class="btn btn-sm btn-primary" id="open-custom-rule-btn">+ Add Custom Permission Rule</button>
+              <button class="btn btn-sm" id="regen-perms-btn">Regenerate Defaults</button>
+            </div>
+          </div>
+          <p class="section-desc">
+            Toggle rules between <strong>Enabled</strong> and <strong>Staged (Disabled)</strong>, configure JIT expiration timers, add custom rules, or open any rule's <strong>Blast Radius</strong> drawer.
+          </p>
+
+          <div class="filter-pills" id="perm-cat-filters"></div>
+          <div class="perm-list" id="wizard-perm-list"></div>
+        </div>
+      </div>
+
+      <!-- Step 4 -->
+      <div class="wizard-step hidden" id="step-4">
+        <div class="card">
+          <div class="section-title">
+            <span>Step 4 — Maximum Defense-in-Depth Hardening</span>
+            <span class="pill pill-green" id="hardening-counter">13 / 13 Active</span>
+          </div>
+          <p class="section-desc">Choose a hardening baseline or customize individual Windows Server 2022 security controls and fine-grained password policies.</p>
+
+          <div class="filter-pills" id="hardening-preset-btns">
+            <button class="filter-pill active" data-hpreset="maximum_hardened">Maximum Hardened (Recommended)</button>
+            <button class="filter-pill" data-hpreset="balanced_homelab">Balanced Homelab</button>
+            <button class="filter-pill" data-hpreset="custom">Custom</button>
+          </div>
+
+          <div class="card-elevated" style="margin-bottom:16px;">
+            <div style="font-size:0.82rem; font-weight:700; color:var(--nord8); margin-bottom:10px;">Fine-Grained Password Policy (PSO) Parameters</div>
+            <div class="form-grid">
+              <label class="field">Admin Min Length (Tier-0/1)
+                <input type="number" id="pp-admin-len" min="12" max="64" value="18" />
+              </label>
+              <label class="field">Staff Min Length
+                <input type="number" id="pp-staff-len" min="8" max="64" value="14" />
+              </label>
+              <label class="field">Lockout Threshold (bad attempts)
+                <input type="number" id="pp-lockout" min="3" max="20" value="5" />
+              </label>
+              <label class="field">Lockout Duration (minutes)
+                <input type="number" id="pp-lockout-min" min="5" max="1440" value="30" />
+              </label>
+            </div>
+          </div>
+
+          <div class="grid-3" id="hardening-grid"></div>
+        </div>
+      </div>
+
+      <!-- Step 5 -->
+      <div class="wizard-step hidden" id="step-5">
+        <div class="card">
+          <div class="section-title">
+            <span>Step 5 — Review &amp; One-Click Export</span>
+            <span class="pill pill-frost" id="validation-pill">Ready to validate</span>
+          </div>
+          <p class="section-desc">
+            Review your custom domain configuration, export <code>domain-blueprint.json</code> locally, or download a single <code>ad-forge-bundle.zip</code> containing the blueprint and pre-configured <code>client-bundle/</code>.
+          </p>
+
+          <div class="grid-4" id="export-summary-cards" style="margin-bottom:16px;"></div>
+
+          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px;">
+            <button class="btn btn-primary" id="download-zip-btn">Download ad-forge-bundle.zip</button>
+            <button class="btn btn-success" id="export-bundle-btn">Export to exports/ Folder</button>
+            <button class="btn" id="validate-only-btn">Validate Schema</button>
+          </div>
+
+          <div id="export-result" class="card-elevated hidden" style="margin-bottom:16px;"></div>
+
+          <div class="section-title" style="font-size:0.88rem;">Windows Server 2022 Launch Command</div>
+          <div class="code-box" style="margin-bottom:16px;">.\server\Start-ADForge.ps1 -BlueprintPath .\exports\domain-blueprint.json -SignScripts</div>
+
+          <div class="section-title" style="font-size:0.88rem;">Live domain-blueprint.json Preview</div>
+          <pre class="code-box" id="blueprint-json-preview" style="max-height:360px;"></pre>
+        </div>
+      </div>
+
+      <div class="wizard-footer">
+        <button class="btn" id="prev-step-btn">← Back</button>
+        <span style="font-family:var(--font-mono); font-size:0.8rem; color:var(--nord4);" id="step-indicator">Step 1 of 5</span>
+        <button class="btn btn-primary" id="next-step-btn">Next →</button>
+      </div>
+    </section>
+
+    <!-- ==================== LIVE ADMIN CONSOLE PREVIEW ==================== -->
+    <section id="view-console" class="hidden">
+      <div class="card">
+        <div class="posture-hero">
+          <div class="gauge-wrap">
+            <svg viewBox="0 0 180 180">
+              <circle cx="90" cy="90" r="76" fill="none" stroke="#434c5e" stroke-width="14"></circle>
+              <circle id="posture-arc" cx="90" cy="90" r="76" fill="none" stroke="#a3be8c" stroke-width="14"
+                stroke-linecap="round" stroke-dasharray="477.5" stroke-dashoffset="19.1"></circle>
+            </svg>
+            <div class="gauge-center">
+              <div class="gauge-score" id="console-score">96/100</div>
+              <div class="gauge-sub">Security Posture</div>
+            </div>
+          </div>
+
+          <div>
+            <div class="section-title">
+              <span id="console-domain-title">Live Admin Console · corp.local (DC01)</span>
+              <span class="pill pill-green" id="console-controls-pill">12 / 13 Controls Verified</span>
+            </div>
+            <p class="section-desc">
+              Populated preview of the post-deployment AD-Forge management console. Toggle permissions below to stream signed audit entries into <code>permissions-audit.log</code>.
+            </p>
+            <div class="grid-4">
+              <div class="card-elevated">
+                <div style="font-size:0.72rem; color:var(--nord4); font-family:var(--font-mono);">TOP ADMIN GROUP</div>
+                <div style="font-size:0.95rem; font-weight:700; color:var(--nord14); margin-top:4px; font-family:var(--font-mono);" id="console-tier0-group">GRP-Tier0-ADForgeAdmins</div>
+              </div>
+              <div class="card-elevated">
+                <div style="font-size:0.72rem; color:var(--nord4); font-family:var(--font-mono);">LAPS &amp; BITLOCKER</div>
+                <div style="font-size:1.05rem; font-weight:700; color:var(--nord8); margin-top:4px;">100% Escrowed</div>
+              </div>
+              <div class="card-elevated">
+                <div style="font-size:0.72rem; color:var(--nord4); font-family:var(--font-mono);">JOINED ENDPOINTS</div>
+                <div style="font-size:1.05rem; font-weight:700; color:var(--nord6); margin-top:4px;" id="console-client-count">5 Managed</div>
+              </div>
+              <div class="card-elevated">
+                <div style="font-size:0.72rem; color:var(--nord4); font-family:var(--font-mono);">DOMAIN ADMINS AT REST</div>
+                <div style="font-size:1.05rem; font-weight:700; color:var(--nord13); margin-top:4px;">JIT Only (0 Static)</div>
+              </div>
+            </div>
+
+            <div class="lockdown-strip" id="console-lockdown-strip"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">Defense-in-Depth Hardening Controls (Live Status)</div>
+        <div class="grid-3" id="console-hardening-grid"></div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">
+          <span>Interactive Permission &amp; JIT Switches</span>
+          <span class="pill pill-frost">Protected by X-ADForge-Token · Streams to permissions-audit.log</span>
+        </div>
+        <div class="perm-list" id="console-perm-list"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="section-title">Tier-0 / Tier-1 / Tier-2 OU Tree</div>
+          <div id="console-ou-tree"></div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">Joined Clients &amp; Endpoint Security</div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Host</th>
+                  <th>Role</th>
+                  <th>IP</th>
+                  <th>LAPS</th>
+                  <th>BitLocker</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="console-clients-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">
+          <span>Live <code>permissions-audit.log</code> Feed</span>
+          <span class="pill pill-muted">logs/permissions-audit.log</span>
+        </div>
+        <div class="audit-terminal" id="console-audit-log"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Blast Radius Side Drawer -->
+  <div class="drawer-backdrop hidden" id="blast-drawer-backdrop">
+    <aside class="drawer" aria-label="Blast Radius Preview">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h2 style="font-size:1.05rem; color:var(--nord8);">Blast Radius Preview</h2>
+        <button class="btn btn-sm" id="close-drawer-btn">Close</button>
+      </div>
+      <div id="drawer-content"></div>
+    </aside>
+  </div>
+
+  <!-- Add Custom Permission Rule Modal -->
+  <div class="modal-backdrop hidden" id="custom-rule-modal">
+    <div class="modal-card" role="dialog" aria-label="Add Custom Permission Rule">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h2 style="font-size:1.05rem; color:var(--nord8);">Add Custom Permission Rule</h2>
+        <button class="btn btn-sm" id="close-custom-modal-btn">Cancel</button>
+      </div>
+      <div class="form-grid">
+        <label class="field">Rule Name
+          <input type="text" id="cr-name" placeholder="e.g. DevOps Staging Share Modify" />
+        </label>
+        <label class="field">Category
+          <select id="cr-category">
+            <option value="OU Delegation">OU Delegation</option>
+            <option value="SMB File Shares">SMB File Shares</option>
+            <option value="Remote Access / RDP">Remote Access / RDP</option>
+            <option value="Privileged Groups">Privileged Groups</option>
+            <option value="JIT Elevation">JIT Elevation</option>
+          </select>
+        </label>
+        <label class="field">Principal Group
+          <input type="text" id="cr-group" placeholder="e.g. GRP-Dept-Engineering" />
+        </label>
+        <label class="field">Target OU / Share / Host
+          <input type="text" id="cr-target" placeholder="e.g. \\DC01\Staging or OU=Apps,DC=corp,DC=local" />
+        </label>
+        <label class="field">Access Level
+          <input type="text" id="cr-access" placeholder="e.g. Modify (NTFS) or Read-Only" />
+        </label>
+        <label class="field">Risk Level
+          <select id="cr-risk">
+            <option value="low">Low</option>
+            <option value="medium" selected>Medium</option>
+            <option value="high">High</option>
+          </select>
+        </label>
+        <label class="field">Optional JIT Auto-Expire (hours, 0 = none)
+          <input type="number" id="cr-jit" min="0" max="72" value="0" />
+        </label>
+      </div>
+      <label class="field">Plain-English Impact (Who Gets Access)
+        <input type="text" id="cr-impact" placeholder="Explains exactly what this rule allows." />
+      </label>
+      <label class="field">Explicitly Denied Scope
+        <input type="text" id="cr-denied" placeholder="e.g. Blocked from Tier-0 OUs and Domain Controllers." />
+      </label>
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button class="btn btn-primary" id="save-custom-rule-btn">Add Rule to Blueprint</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

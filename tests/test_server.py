@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import io
+import json
+import threading
+import urllib.error
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Tuple
+
+import pytest
+
+from app.blueprint import build_blueprint
+from app.server import AppState, create_server
+
+
+@pytest.fixture()
+def live_server(tmp_path: Path) -> Tuple[str, AppState]:
+    httpd, state = create_server(host="127.0.0.1", port=0, export_dir=tmp_path)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{port}", state
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=3)
+
+
+def test_server_refuses_wildcard_bind() -> None:
+    with pytest.raises(ValueError, match="127.0.0.1"):
+        create_server(host="0.0.0.0", port=0)
+
+
+def test_health_presets_and_injected_token_in_index(live_server: Tuple[str, AppState]) -> None:
+    base_url, state = live_server
+
+    with urllib.request.urlopen(f"{base_url}/health") as resp:
+        assert resp.status == 200
+        body = json.loads(resp.read().decode("utf-8"))
+        assert body["status"] == "ok"
+        assert body["token_protected"] is True
+
+    with urllib.request.urlopen(f"{base_url}/") as resp:
+        html = resp.read().decode("utf-8")
+        assert resp.status == 200
+        assert f'content="{state.session_token}"' in html
+        assert "AD-Forge" in html
+
+    with urllib.request.urlopen(f"{base_url}/api/preview-state") as resp:
+        preview = json.loads(resp.read().decode("utf-8"))
+        assert preview["posture_score"] == 96
+        assert preview["host_lockdown"]["ntfs_acls"]["status"] == "enforced"
+
+
+def test_post_endpoints_require_valid_session_token(live_server: Tuple[str, AppState]) -> None:
+    base_url, state = live_server
+    bp = build_blueprint("homelab")
+
+    # Missing token -> 403
+    req_no_token = urllib.request.Request(
+        f"{base_url}/api/blueprint/validate",
+        data=json.dumps(bp).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        urllib.request.urlopen(req_no_token)
+    assert exc_info.value.code == 403
+
+    # Valid token -> 200
+    req_ok = urllib.request.Request(
+        f"{base_url}/api/blueprint/validate",
+        data=json.dumps(bp).encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "X-ADForge-Token": state.session_token,
+        },
+    )
+    with urllib.request.urlopen(req_ok) as resp:
+        assert resp.status == 200
+        assert json.loads(resp.read().decode("utf-8"))["valid"] is True
+
+
+def test_export_zip_and_live_permission_toggle(live_server: Tuple[str, AppState]) -> None:
+    base_url, state = live_server
+    bp = build_blueprint("zero_trust")
+
+    # Download ZIP archive
+    req_zip = urllib.request.Request(
+        f"{base_url}/api/blueprint/export-zip",
+        data=json.dumps(bp).encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "X-ADForge-Token": state.session_token,
+        },
+    )
+    with urllib.request.urlopen(req_zip) as resp:
+        assert resp.status == 200
+        assert resp.headers["Content-Type"] == "application/zip"
+        with zipfile.ZipFile(io.BytesIO(resp.read()), "r") as zf:
+            assert "domain-blueprint.json" in zf.namelist()
+            assert "client-bundle/Join-Domain.ps1" in zf.namelist()
+
+    # Toggle permission live & check audit log entry
+    req_toggle = urllib.request.Request(
+        f"{base_url}/api/permissions/toggle",
+        data=json.dumps({"id": "perm-jit-domain-admin", "enabled": True, "jit_hours": 2}).encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "X-ADForge-Token": state.session_token,
+        },
+    )
+    with urllib.request.urlopen(req_toggle) as resp:
+        assert resp.status == 200
+        data = json.loads(resp.read().decode("utf-8"))
+        assert data["rule"]["enabled"] is True
+        assert "perm-jit-domain-admin" in data["audit_entry"]
+        assert data["audit_entry"] == data["audit_log"][-1]

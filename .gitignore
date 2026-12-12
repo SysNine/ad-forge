@@ -1,0 +1,19 @@
+# Runtime secrets, state, backups & logs (never commit!)
+secrets/
+state/
+backups/
+logs/
+exports/
+docs/domain-handover-report.md
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# OS & Editors
+.DS_Store
+.vscode/
+.idea/
