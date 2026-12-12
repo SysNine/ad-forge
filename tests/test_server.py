@@ -129,3 +129,41 @@ def test_export_zip_and_live_permission_toggle(live_server: Tuple[str, AppState]
     log_text = state.audit_log_path.read_text(encoding="utf-8")
     assert "ENABLED  perm-jit-domain-admin" in log_text
     assert "STAGED   perm-jit-domain-admin" in log_text
+
+
+def test_security_headers_path_traversal_and_body_size_limit(live_server: Tuple[str, AppState]) -> None:
+    base_url, state = live_server
+
+    # 1. Verify strict security headers on HTML and JSON responses
+    with urllib.request.urlopen(f"{base_url}/") as resp:
+        assert "default-src 'self'" in resp.headers["Content-Security-Policy"]
+        assert resp.headers["X-Content-Type-Options"] == "nosniff"
+        assert resp.headers["X-Frame-Options"] == "DENY"
+        assert resp.headers["Referrer-Policy"] == "no-referrer"
+
+    # 2. Verify path traversal blocked
+    import http.client
+    from urllib.parse import urlparse
+
+    parsed = urlparse(base_url)
+    conn = http.client.HTTPConnection(parsed.hostname, parsed.port)
+    conn.request("GET", "/../server/Start-ADForge.ps1")
+    trav_resp = conn.getresponse()
+    trav_resp.read()
+    assert trav_resp.status in (403, 404)
+
+    # 3. Verify oversized POST rejected with 413
+    conn.request(
+        "POST",
+        "/api/blueprint/validate",
+        body=b"{}",
+        headers={
+            "Content-Type": "application/json",
+            "Content-Length": str(2_000_000),
+            "X-ADForge-Token": state.session_token,
+        },
+    )
+    large_resp = conn.getresponse()
+    large_resp.read()
+    assert large_resp.status == 413
+    conn.close()

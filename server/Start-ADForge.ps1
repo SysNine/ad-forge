@@ -41,15 +41,55 @@ function Write-AuditLog {
     Write-Host $line -ForegroundColor Cyan
 }
 
-function New-RandomPassword {
+function Assert-SafeBlueprintValue {
+    param([string]$FieldName, [string]$Value, [string]$Pattern)
+    if ($Value -notmatch $Pattern) {
+        throw "Security validation failed for '$FieldName': value '$Value' contains disallowed characters."
+    }
+}
+
+function Assert-BlueprintSafe {
+    param([object]$Blueprint)
+    Assert-SafeBlueprintValue "top_admin.username"         ([string]$Blueprint.top_admin.username)         "^[A-Za-z0-9._-]{1,64}$"
+    Assert-SafeBlueprintValue "top_admin.tier0_group_name" ([string]$Blueprint.top_admin.tier0_group_name) "^[A-Za-z0-9._-]{1,64}$"
+    Assert-SafeBlueprintValue "network.domain_fqdn"        ([string]$Blueprint.network.domain_fqdn)        "^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$"
+    Assert-SafeBlueprintValue "network.netbios_name"       ([string]$Blueprint.network.netbios_name)       "^[A-Za-z0-9-]{1,15}$"
+    Assert-SafeBlueprintValue "network.static_ip"          ([string]$Blueprint.network.static_ip)          "^(\d{1,3}\.){3}\d{1,3}$"
+    Assert-SafeBlueprintValue "network.subnet_mask"        ([string]$Blueprint.network.subnet_mask)        "^(\d{1,3}\.){3}\d{1,3}$"
+    Assert-SafeBlueprintValue "network.gateway"            ([string]$Blueprint.network.gateway)            "^(\d{1,3}\.){3}\d{1,3}$"
+    foreach ($fwd in $Blueprint.network.dns_forwarders) {
+        Assert-SafeBlueprintValue "network.dns_forwarders" ([string]$fwd) "^(\d{1,3}\.){3}\d{1,3}$"
+    }
+    foreach ($dept in $Blueprint.organization.departments) {
+        Assert-SafeBlueprintValue "organization.departments" ([string]$dept) "^[A-Za-z0-9._\-\s]{1,64}$"
+    }
+    foreach ($u in $Blueprint.organization.users) {
+        Assert-SafeBlueprintValue "organization.users.username" ([string]$u.username) "^[A-Za-z0-9._-]{1,64}$"
+    }
+}
+
+function New-RandomSecurePassword {
     param([int]$Length = 24)
     $chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#%^&*-_=+"
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     $bytes = New-Object byte[] $Length
     $rng.GetBytes($bytes)
-    $sb = New-Object System.Text.StringBuilder
-    foreach ($b in $bytes) { [void]$sb.Append($chars[$b % $chars.Length]) }
-    return $sb.ToString()
+    $secure = New-Object System.Security.SecureString
+    foreach ($b in $bytes) {
+        $secure.AppendChar($chars[$b % $chars.Length])
+    }
+    $secure.MakeReadOnly()
+    return $secure
+}
+
+function Read-SecureStringForVault {
+    param([System.Security.SecureString]$SecureValue)
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($SecureValue)
+    try {
+        return [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+    } finally {
+        [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    }
 }
 
 function Test-AdminAuthorization {
@@ -195,11 +235,12 @@ function Invoke-Stage1InstallAndPromote {
         Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses @("127.0.0.1")
     }
 
-    # 2. Generate 24-char DSRM password saved strictly in gitignored secrets/
-    $dsrmPlain = New-RandomPassword -Length 24
+    # 2. Generate 24-char DSRM SecureString via RNG char-by-char
+    $dsrmSecure = New-RandomSecurePassword -Length 24
     $dsrmFile = Join-Path $SecretsDir "dsrm-recovery.txt"
-    Set-Content -Path $dsrmFile -Value "Domain: $($net.domain_fqdn)`nDSRM Password: $dsrmPlain`nGenerated: $((Get-Date).ToUniversalTime().ToString('u'))" -Encoding UTF8
-    $dsrmSecure = ConvertTo-SecureString -String $dsrmPlain -AsPlainText -Force
+    $dsrmExport = Read-SecureStringForVault -SecureValue $dsrmSecure
+    Set-Content -Path $dsrmFile -Value "Domain: $($net.domain_fqdn)`nDSRM Password: $dsrmExport`nGenerated: $((Get-Date).ToUniversalTime().ToString('u'))" -Encoding UTF8
+    Remove-Variable -Name dsrmExport -ErrorAction SilentlyContinue
 
     # 3. Install AD-Domain-Services & DNS
     Install-WindowsFeature -Name AD-Domain-Services, DNS, GPMC, RSAT-AD-Tools -IncludeManagementTools | Out-Null
@@ -285,33 +326,35 @@ function Invoke-Stage2ConfigureDomain {
     $credRecords = New-Object System.Collections.Generic.List[object]
 
     if (-not (Get-ADUser -LDAPFilter "(sAMAccountName=$($ta.username))" -ErrorAction SilentlyContinue)) {
-        $topPass = New-RandomPassword -Length 22
+        $topSecure = New-RandomSecurePassword -Length 22
         New-ADUser -Name $ta.display_name -SamAccountName $ta.username `
             -UserPrincipalName "$($ta.username)@$($net.domain_fqdn)" `
             -Path "OU=_Tier0,$dn" `
-            -AccountPassword (ConvertTo-SecureString $topPass -AsPlainText -Force) `
+            -AccountPassword $topSecure `
             -Enabled $true -PasswordNeverExpires $false
         Add-ADGroupMember -Identity $ta.tier0_group_name -Members $ta.username
         if ($Blueprint.hardening.protected_users_and_aes256_kerberos) {
             Add-ADGroupMember -Identity "Protected Users" -Members $ta.username -ErrorAction SilentlyContinue
         }
-        $credRecords.Add([pscustomobject]@{ Username = $ta.username; Role = "top_admin"; InitialPassword = $topPass })
+        $credRecords.Add([pscustomobject]@{ Username = $ta.username; Role = "top_admin"; InitialPassword = (Read-SecureStringForVault -SecureValue $topSecure) })
     }
 
     if ($ta.breakglass_admin -and -not (Get-ADUser -LDAPFilter "(sAMAccountName=BreakGlass-Admin)" -ErrorAction SilentlyContinue)) {
-        $bgPass = New-RandomPassword -Length 32
+        $bgSecure = New-RandomSecurePassword -Length 32
         New-ADUser -Name "BreakGlass Emergency Admin" -SamAccountName "BreakGlass-Admin" `
             -UserPrincipalName "BreakGlass-Admin@$($net.domain_fqdn)" `
             -Path "OU=_Tier0,$dn" `
-            -AccountPassword (ConvertTo-SecureString $bgPass -AsPlainText -Force) `
+            -AccountPassword $bgSecure `
             -Enabled $false -PasswordNeverExpires $true
         Add-ADGroupMember -Identity $ta.tier0_group_name -Members "BreakGlass-Admin"
-        Set-Content -Path (Join-Path $SecretsDir "break-glass.txt") -Value "Account: BreakGlass-Admin (Disabled at rest)`nPassword: $bgPass`nStore offline in sealed vault." -Encoding UTF8
+        $bgExport = Read-SecureStringForVault -SecureValue $bgSecure
+        Set-Content -Path (Join-Path $SecretsDir "break-glass.txt") -Value "Account: BreakGlass-Admin (Disabled at rest)`nPassword: $bgExport`nStore offline in sealed vault." -Encoding UTF8
+        Remove-Variable -Name bgExport -ErrorAction SilentlyContinue
     }
 
     foreach ($u in $Blueprint.organization.users) {
         if (Get-ADUser -LDAPFilter "(sAMAccountName=$($u.username))" -ErrorAction SilentlyContinue) { continue }
-        $pw = New-RandomPassword -Length 18
+        $pwSecure = New-RandomSecurePassword -Length 18
         $targetOu = switch ($u.role) {
             "tier0_admin"      { "OU=_Tier0,$dn" }
             "tier1_server_ops" { "OU=_Tier1,$dn" }
@@ -321,7 +364,7 @@ function Invoke-Stage2ConfigureDomain {
         New-ADUser -Name $u.display_name -SamAccountName $u.username `
             -UserPrincipalName "$($u.username)@$($net.domain_fqdn)" `
             -Path $targetOu `
-            -AccountPassword (ConvertTo-SecureString $pw -AsPlainText -Force) `
+            -AccountPassword $pwSecure `
             -Enabled $true -ChangePasswordAtLogon $true
 
         switch ($u.role) {
@@ -332,7 +375,7 @@ function Invoke-Stage2ConfigureDomain {
         if ($u.department) {
             Add-ADGroupMember -Identity "GRP-Dept-$($u.department)" -Members $u.username -ErrorAction SilentlyContinue
         }
-        $credRecords.Add([pscustomobject]@{ Username = $u.username; Role = $u.role; InitialPassword = $pw })
+        $credRecords.Add([pscustomobject]@{ Username = $u.username; Role = $u.role; InitialPassword = (Read-SecureStringForVault -SecureValue $pwSecure) })
     }
 
     if ($credRecords.Count -gt 0) {
@@ -437,6 +480,7 @@ if (-not (Test-Path $BlueprintPath)) {
 }
 
 $Blueprint = Get-Content -Path $BlueprintPath -Raw | ConvertFrom-Json
+Assert-BlueprintSafe -Blueprint $Blueprint
 Test-AdminAuthorization -Blueprint $Blueprint
 
 if ($Resume -and (Test-Path $ProgressFile)) {

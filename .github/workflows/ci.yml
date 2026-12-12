@@ -7,8 +7,8 @@ on:
     branches: [main]
 
 jobs:
-  test:
-    name: Pytest & Schema Validation
+  test-and-security:
+    name: Pytest, Schema & Bandit Security Scan
     runs-on: ubuntu-latest
 
     steps:
@@ -22,23 +22,26 @@ jobs:
           cache: "pip"
           cache-dependency-path: requirements-dev.txt
 
-      - name: Install test dependencies
+      - name: Install test & security dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
 
+      - name: Run Bandit static security scan (Medium/High)
+        run: bandit -r app/ -ll
+
       - name: Run pytest
         run: pytest -v
 
-  powershell-syntax:
-    name: PowerShell AST Syntax Check
+  powershell-security-and-syntax:
+    name: PowerShell AST & Security Lint
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Parse all server/ and client/ PowerShell scripts
+      - name: Parse AST & enforce PowerShell security rules
         shell: pwsh
         run: |
           $files = Get-ChildItem -Path server, client -Filter *.ps1 -Recurse
@@ -51,8 +54,16 @@ jobs:
             if ($errors.Count -gt 0) {
               Write-Error "Syntax error(s) in $($f.FullName): $($errors | Out-String)"
               $hadError = $true
-            } else {
-              Write-Host "OK: $($f.FullName)"
             }
+            $content = Get-Content -Path $f.FullName -Raw
+            if ($content -match "(?i)\bInvoke-Expression\b|\biex\b") {
+              Write-Error "Security rule violation (AvoidUsingInvokeExpression) in $($f.FullName)"
+              $hadError = $true
+            }
+            if ($content -match "(?i)ConvertTo-SecureString[^\r\n]*-AsPlainText") {
+              Write-Error "Security rule violation (AvoidUsingConvertToSecureStringWithPlainText) in $($f.FullName)"
+              $hadError = $true
+            }
+            if (-not $hadError) { Write-Host "OK: $($f.FullName)" }
           }
           if ($hadError) { exit 1 }

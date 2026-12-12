@@ -11,7 +11,6 @@ Security Controls:
 from __future__ import annotations
 
 import argparse
-import hmac
 import json
 import mimetypes
 import secrets
@@ -22,7 +21,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Optional
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -43,6 +42,21 @@ from app.blueprint import (
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 ALLOWED_LOCAL_HOSTS = ("127.0.0.1", "localhost")
+MAX_POST_BODY_BYTES = 1_048_576  # 1 MiB strict limit
+CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "object-src 'none'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
+class PayloadTooLargeError(ValueError):
+    """Raised when a POST request exceeds MAX_POST_BODY_BYTES."""
 
 
 class AppState:
@@ -63,7 +77,7 @@ class AppState:
     def verify_token(self, provided: Optional[str]) -> bool:
         if not provided:
             return False
-        return hmac.compare_digest(provided.strip(), self.session_token)
+        return secrets.compare_digest(provided.strip(), self.session_token)
 
     def get_preview(self) -> Dict[str, Any]:
         with self._lock:
@@ -108,13 +122,19 @@ def make_handler(app_state: AppState) -> type[BaseHTTPRequestHandler]:
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             print(f"[ad-forge] {self.address_string()} - {format % args}")
 
+        def _send_security_headers(self) -> None:
+            self.send_header("Content-Security-Policy", CSP_HEADER)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+
         def _send_json(self, status_code: int, payload: Dict[str, Any]) -> None:
             body = json.dumps(payload, indent=2).encode("utf-8")
             self.send_response(status_code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
+            self._send_security_headers()
             self.end_headers()
             self.wfile.write(body)
 
@@ -122,17 +142,22 @@ def make_handler(app_state: AppState) -> type[BaseHTTPRequestHandler]:
             self.send_response(status_code)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
+            self._send_security_headers()
             if filename:
                 self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.end_headers()
             self.wfile.write(body)
 
         def _read_json_body(self) -> Dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length > 2_000_000:
-                raise ValueError("Request body too large")
+            raw_len = self.headers.get("Content-Length", "0") or "0"
+            try:
+                length = int(raw_len)
+            except ValueError as exc:
+                raise ValueError("Invalid Content-Length header") from exc
+            if length < 0:
+                raise ValueError("Negative Content-Length header")
+            if length > MAX_POST_BODY_BYTES:
+                raise PayloadTooLargeError(f"Request body exceeds {MAX_POST_BODY_BYTES} byte limit")
             raw = self.rfile.read(length) if length > 0 else b"{}"
             return json.loads(raw.decode("utf-8"))
 
@@ -154,12 +179,22 @@ def make_handler(app_state: AppState) -> type[BaseHTTPRequestHandler]:
             self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", html.encode("utf-8"))
 
         def _serve_static(self, rel_path: str) -> None:
-            safe_rel = rel_path.lstrip("/") or "index.html"
+            decoded = unquote(rel_path)
+            if "\x00" in decoded or "\\" in decoded or ".." in Path(decoded).parts:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid path"})
+                return
+            safe_rel = decoded.lstrip("/") or "index.html"
             if safe_rel == "index.html":
                 self._serve_index_with_token()
                 return
-            candidate = (STATIC_DIR / safe_rel).resolve()
-            if not str(candidate).startswith(str(STATIC_DIR.resolve())) or not candidate.is_file():
+            static_root = STATIC_DIR.resolve()
+            candidate = (static_root / safe_rel).resolve()
+            try:
+                candidate.relative_to(static_root)
+            except ValueError:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Path traversal blocked"})
+                return
+            if not candidate.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 return
             mime, _ = mimetypes.guess_type(str(candidate))
@@ -205,6 +240,9 @@ def make_handler(app_state: AppState) -> type[BaseHTTPRequestHandler]:
 
             try:
                 body = self._read_json_body()
+            except PayloadTooLargeError as exc:
+                self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": str(exc)})
+                return
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Invalid JSON: {exc}"})
                 return

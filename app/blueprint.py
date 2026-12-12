@@ -811,14 +811,20 @@ def export_bundle(blueprint: Dict[str, Any], export_root: Optional[Path] = None)
     if not ok:
         raise ValueError("; ".join(errors))
 
-    target_dir = export_root or (PROJECT_ROOT / "exports")
-    client_bundle_dir = target_dir / "client-bundle"
+    target_dir = (export_root or (PROJECT_ROOT / "exports")).resolve()
+    client_bundle_dir = (target_dir / "client-bundle").resolve()
+    blueprint_path = (target_dir / "domain-blueprint.json").resolve()
+    zip_path = (target_dir / "ad-forge-bundle.zip").resolve()
+
+    # Enforce strict path confinement within target_dir
+    for candidate in (client_bundle_dir, blueprint_path, zip_path):
+        candidate.relative_to(target_dir)
+
     target_dir.mkdir(parents=True, exist_ok=True)
     client_bundle_dir.mkdir(parents=True, exist_ok=True)
 
     clean["generated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    blueprint_path = target_dir / "domain-blueprint.json"
     blueprint_path.write_text(json.dumps(clean, indent=2) + "\n", encoding="utf-8")
 
     client_cfg = _build_client_config(clean)

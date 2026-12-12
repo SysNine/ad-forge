@@ -674,15 +674,15 @@
       .join("");
 
     const logEl = document.getElementById("console-audit-log");
-    logEl.innerHTML = p.audit_log
-      .map((line) => {
-        let cls = "";
-        if (line.includes("LIVE")) cls = "audit-line-live";
-        else if (line.includes("APPLY") || line.includes("LOCK") || line.includes("AUTH")) cls = "audit-line-apply";
-        else if (line.includes("STAGE")) cls = "audit-line-stage";
-        return `<div class="${cls}">${esc(line)}</div>`;
-      })
-      .join("");
+    logEl.textContent = "";
+    p.audit_log.forEach((line) => {
+      const div = document.createElement("div");
+      if (line.includes("LIVE")) div.className = "audit-line-live";
+      else if (line.includes("APPLY") || line.includes("LOCK") || line.includes("AUTH")) div.className = "audit-line-apply";
+      else if (line.includes("STAGE")) div.className = "audit-line-stage";
+      div.textContent = line;
+      logEl.appendChild(div);
+    });
     logEl.scrollTop = logEl.scrollHeight;
   }
 

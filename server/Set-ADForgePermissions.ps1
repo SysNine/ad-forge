@@ -45,8 +45,22 @@ function Export-AclSnapshot {
     Write-PermAudit -Action "SNAPSHOT" -RuleId "pre-change" -Detail "Saved $snapFile"
 }
 
+function Assert-SafeADToken {
+    param([string]$FieldName, [string]$Value)
+    if ($Value -notmatch "^[A-Za-z0-9._\-\s]{1,64}$") {
+        throw "Security validation failed for '$FieldName': disallowed characters in '$Value'."
+    }
+}
+
 function Register-JitRevocationTask {
     param([string]$RuleId, [string]$PrincipalGroup, [string]$TargetGroup, [int]$Hours)
+    Assert-SafeADToken -FieldName "RuleId" -Value $RuleId
+    Assert-SafeADToken -FieldName "PrincipalGroup" -Value $PrincipalGroup
+    Assert-SafeADToken -FieldName "TargetGroup" -Value $TargetGroup
+    if ($Hours -lt 1 -or $Hours -gt 72) {
+        throw "JitHours must be between 1 and 72 (received $Hours)."
+    }
+
     $expireAt = (Get-Date).AddHours($Hours)
     $taskName = "ADForge-JIT-Revoke-$RuleId"
     $cmd = "Import-Module ActiveDirectory; Remove-ADGroupMember -Identity '$TargetGroup' -Members '$PrincipalGroup' -Confirm:`$false; Unregister-ScheduledTask -TaskName '$taskName' -Confirm:`$false"

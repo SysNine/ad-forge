@@ -35,6 +35,15 @@ if (Test-Path $ConfigPath) {
 if (-not $DomainFqdn -or -not $DcIp) {
     throw "DomainFqdn and DcIp are required (provide client-config.json or pass -DomainFqdn and -DcIp)."
 }
+if ($DomainFqdn -notmatch "^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$") {
+    throw "Security validation failed: invalid DomainFqdn '$DomainFqdn'."
+}
+if ($DcIp -notmatch "^(\d{1,3}\.){3}\d{1,3}$") {
+    throw "Security validation failed: invalid DcIp '$DcIp'."
+}
+if ($TargetOu -and ($TargetOu -notmatch "^[A-Za-z0-9=,_.\-\s]{1,256}$")) {
+    throw "Security validation failed: invalid TargetOu '$TargetOu'."
+}
 
 Write-Host "=== AD-Forge Zero-Touch Client Join ($DomainFqdn @ $DcIp) ===" -ForegroundColor Cyan
 

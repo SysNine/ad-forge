@@ -33,6 +33,9 @@ if (Test-Path $BlueprintPath) {
         $tier0Group = [string]$bp.top_admin.tier0_group_name
     }
 }
+if ($tier0Group -notmatch "^[A-Za-z0-9._-]{1,64}$") {
+    throw "Security validation failed: invalid Tier-0 group name '$tier0Group'."
+}
 
 # 1. Strip NTFS inheritance on sensitive AD-Forge directories and restrict to SYSTEM, Administrators, and Tier-0 group
 $protectedDirs = @(
