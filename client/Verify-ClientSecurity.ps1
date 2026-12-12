@@ -3,11 +3,14 @@
     Runs gpupdate /force and prints a Nord-style pass/fail security check for Windows 10/11 clients.
 #>
 [CmdletBinding()]
-param()
+param(
+    [string]$ExpectedDomain = "corp.local",
+    [string]$ExpectedDcIp = "192.168.10.10"
+)
 
 Set-StrictMode -Version Latest
 
-Write-Host "=== AD-Forge Client Security Verification ===" -ForegroundColor Cyan
+Write-Host "=== AD-Forge Client Security Verification ($ExpectedDomain @ $ExpectedDcIp) ===" -ForegroundColor Cyan
 Write-Host "Refreshing Group Policy (gpupdate /force)..." -ForegroundColor DarkCyan
 gpupdate /force | Out-Null
 
@@ -23,11 +26,12 @@ function Write-Check {
 # 1. Domain Membership & Secure Channel
 $cs = Get-CimInstance -ClassName Win32_ComputerSystem
 $inDomain = [bool]$cs.PartOfDomain
+$domainMatches = $inDomain -and ($cs.Domain -ieq $ExpectedDomain)
 $trustOk = $false
 if ($inDomain) {
     $trustOk = Test-ComputerSecureChannel -ErrorAction SilentlyContinue
 }
-Write-Check "Domain Membership & Trust" ($inDomain -and $trustOk) "Domain=$($cs.Domain), SecureChannel=$trustOk"
+Write-Check "Domain Membership & Trust" ($domainMatches -and $trustOk) "Domain=$($cs.Domain) (Expected=$ExpectedDomain), SecureChannel=$trustOk"
 
 # 2. SMB Signing
 $smb = Get-SmbClientConfiguration -ErrorAction SilentlyContinue

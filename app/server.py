@@ -48,10 +48,16 @@ ALLOWED_LOCAL_HOSTS = ("127.0.0.1", "localhost")
 class AppState:
     """Thread-safe state holding the one-time admin token and live preview data."""
 
-    def __init__(self, export_dir: Optional[Path] = None, session_token: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        export_dir: Optional[Path] = None,
+        session_token: Optional[str] = None,
+        audit_log_path: Optional[Path] = None,
+    ) -> None:
         self._lock = threading.Lock()
         self.export_dir = export_dir
         self.session_token: str = session_token or secrets.token_urlsafe(32)
+        self.audit_log_path: Path = audit_log_path or (PROJECT_ROOT / "logs" / "permissions-audit.log")
         self.preview_state: Dict[str, Any] = build_live_preview_state()
 
     def verify_token(self, provided: Optional[str]) -> bool:
@@ -62,6 +68,11 @@ class AppState:
     def get_preview(self) -> Dict[str, Any]:
         with self._lock:
             return json.loads(json.dumps(self.preview_state))
+
+    def _append_audit_file(self, entry: str) -> None:
+        self.audit_log_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.audit_log_path.open("a", encoding="utf-8") as fh:
+            fh.write(entry + "\n")
 
     def toggle_permission(
         self,
@@ -79,6 +90,7 @@ class AppState:
                     action = "ENABLED " if rule["enabled"] else "STAGED  "
                     jit_note = f" (JIT auto-expire: {rule['jit_hours']}h)" if rule.get("jit_hours") else ""
                     entry = f"[{ts}] LIVE  perm      {action} {rule_id} -> {rule['principal_group']}{jit_note}"
+                    self._append_audit_file(entry)
                     self.preview_state["audit_log"].append(entry)
                     self.preview_state["audit_log"] = self.preview_state["audit_log"][-60:]
                     return {
@@ -264,10 +276,11 @@ def create_server(
     port: int = 8443,
     export_dir: Optional[Path] = None,
     session_token: Optional[str] = None,
+    audit_log_path: Optional[Path] = None,
 ) -> tuple[ThreadingHTTPServer, AppState]:
     if host not in ALLOWED_LOCAL_HOSTS:
         raise ValueError("AD-Forge strictly binds to localhost (127.0.0.1) only; 0.0.0.0 is forbidden.")
-    state = AppState(export_dir=export_dir, session_token=session_token)
+    state = AppState(export_dir=export_dir, session_token=session_token, audit_log_path=audit_log_path)
     handler = make_handler(state)
     return ThreadingHTTPServer((host, port), handler), state
 

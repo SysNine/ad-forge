@@ -126,13 +126,24 @@ function Save-Progress {
     Set-Content -Path $ProgressFile -Value $payload -Encoding UTF8
 }
 
+function ConvertTo-PrefixLength {
+    param([string]$SubnetMask)
+    $bits = 0
+    foreach ($octet in $SubnetMask.Split(".")) {
+        $bin = [Convert]::ToString([int]$octet, 2)
+        $bits += ($bin.ToCharArray() | Where-Object { $_ -eq "1" }).Count
+    }
+    if ($bits -lt 8 -or $bits -gt 30) { return 24 }
+    return $bits
+}
+
 function Register-ResumeTask {
     param([string]$BlueprintFile)
     $scriptPath = Join-Path $PSScriptRoot "Start-ADForge.ps1"
-    $args = "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`" -BlueprintPath `"$BlueprintFile`" -Resume"
-    if ($SignScripts) { $args += " -SignScripts" }
+    $taskArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`" -BlueprintPath `"$BlueprintFile`" -Resume"
+    if ($SignScripts) { $taskArgs += " -SignScripts" }
 
-    $action  = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $args
+    $action  = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $taskArgs
     $trigger = New-ScheduledTaskTrigger -AtStartup
     $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
     Register-ScheduledTask -TaskName "ADForge-Resume" -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
@@ -167,8 +178,9 @@ function Invoke-Stage1InstallAndPromote {
     Write-AuditLog "INFO" "stage1" "Starting Stage 1: Static IP, AD-Domain-Services install, and Forest Promotion"
 
     $net = $Blueprint.network
+    $prefixLength = ConvertTo-PrefixLength -SubnetMask $net.subnet_mask
     if ($DryRun -or $WhatIfPreference) {
-        Write-Host "[DryRun] Would configure static IP $($net.static_ip), install AD-Domain-Services, promote $($net.domain_fqdn), and reboot." -ForegroundColor Yellow
+        Write-Host "[DryRun] Stage 1: Would configure $($net.static_ip)/$prefixLength (GW $($net.gateway)), save DSRM to secrets/dsrm-recovery.txt, write $ProgressFile (Stage2_ConfigureDomain), register ADForge-Resume, install AD-Domain-Services, promote $($net.domain_fqdn), and reboot." -ForegroundColor Yellow
         return
     }
 
@@ -178,7 +190,7 @@ function Invoke-Stage1InstallAndPromote {
         $existingIp = (Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).IPAddress
         if ($existingIp -notcontains $net.static_ip) {
             Remove-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -Confirm:$false -ErrorAction SilentlyContinue
-            New-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress $net.static_ip -PrefixLength 24 -DefaultGateway $net.gateway | Out-Null
+            New-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress $net.static_ip -PrefixLength $prefixLength -DefaultGateway $net.gateway | Out-Null
         }
         Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses @("127.0.0.1")
     }
@@ -211,7 +223,8 @@ function Invoke-Stage2ConfigureDomain {
     Write-AuditLog "INFO" "stage2" "Starting Stage 2: DNS, OUs, Users, Shares, LAPS/BitLocker, Hardening & Lockdown"
 
     if ($DryRun -or $WhatIfPreference) {
-        Write-Host "[DryRun] Would wait for ADWS, provision OUs/users/shares, apply hardening, set permissions, and run host lockdown." -ForegroundColor Yellow
+        $enabledCount = @($Blueprint.permissions | Where-Object { $_.enabled }).Count
+        Write-Host "[DryRun] Stage 2: Would wait for ADWS, configure DNS/Reverse DNS, create $(@($Blueprint.organization.departments).Count) department OUs, provision $($Blueprint.top_admin.username) + $(@($Blueprint.organization.users).Count) users, sync $enabledCount enabled permissions, apply hardening, run Protect-ADForgeHost.ps1, write Completed to $ProgressFile, and remove ADForge-Resume." -ForegroundColor Yellow
         return
     }
 
@@ -227,7 +240,8 @@ function Invoke-Stage2ConfigureDomain {
     }
     if ($net.reverse_dns_zone) {
         $octets = $net.static_ip.Split(".")
-        $networkId = "$($octets[0]).$($octets[1]).$($octets[2]).0/24"
+        $prefixLength = ConvertTo-PrefixLength -SubnetMask $net.subnet_mask
+        $networkId = "$($octets[0]).$($octets[1]).$($octets[2]).0/$prefixLength"
         Add-DnsServerPrimaryZone -NetworkID $networkId -ReplicationScope "Forest" -ErrorAction SilentlyContinue | Out-Null
     }
 
@@ -376,11 +390,12 @@ function Invoke-Stage2ConfigureDomain {
     }
     if ($h.fine_grained_password_policies) {
         $pp = $Blueprint.password_policy
+        $lockoutSpan = [TimeSpan]::FromMinutes([int]$pp.lockout_duration_min)
         if (-not (Get-ADFineGrainedPasswordPolicy -Identity "PSO-ADForge-Admins" -ErrorAction SilentlyContinue)) {
             New-ADFineGrainedPasswordPolicy -Name "PSO-ADForge-Admins" -Precedence 10 `
                 -MinPasswordLength $pp.admin_min_length -ComplexityEnabled $true `
-                -LockoutThreshold $pp.lockout_threshold -LockoutDuration "00:$($pp.lockout_duration_min):00" `
-                -LockoutObservationWindow "00:15:00" -PasswordHistoryCount 24
+                -LockoutThreshold $pp.lockout_threshold -LockoutDuration $lockoutSpan `
+                -LockoutObservationWindow ([TimeSpan]::FromMinutes(15)) -PasswordHistoryCount 24
             Add-ADFineGrainedPasswordPolicySubject -Identity "PSO-ADForge-Admins" -Subjects $ta.tier0_group_name
         }
     }

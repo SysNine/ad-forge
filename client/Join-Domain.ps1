@@ -10,9 +10,9 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$ConfigPath = (Join-Path $PSScriptRoot "client-config.json"),
-    [string]$DomainFqdn,
-    [string]$DcIp,
-    [string]$TargetOu,
+    [string]$DomainFqdn = "corp.local",
+    [string]$DcIp = "192.168.10.10",
+    [string]$TargetOu = "OU=Workstations,OU=_Tier2,DC=corp,DC=local",
     [switch]$NoRebootPrompt
 )
 
@@ -27,9 +27,9 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 if (Test-Path $ConfigPath) {
     $cfg = Get-Content -Path $ConfigPath -Raw | ConvertFrom-Json
-    if (-not $DomainFqdn) { $DomainFqdn = [string]$cfg.domain_fqdn }
-    if (-not $DcIp)       { $DcIp       = [string]$cfg.dc_ip }
-    if (-not $TargetOu)   { $TargetOu   = [string]$cfg.target_ou }
+    if (-not $PSBoundParameters.ContainsKey("DomainFqdn") -and $cfg.domain_fqdn) { $DomainFqdn = [string]$cfg.domain_fqdn }
+    if (-not $PSBoundParameters.ContainsKey("DcIp") -and $cfg.dc_ip)             { $DcIp       = [string]$cfg.dc_ip }
+    if (-not $PSBoundParameters.ContainsKey("TargetOu") -and $cfg.target_ou)     { $TargetOu   = [string]$cfg.target_ou }
 }
 
 if (-not $DomainFqdn -or -not $DcIp) {

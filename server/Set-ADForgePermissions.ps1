@@ -64,7 +64,10 @@ function Apply-PermissionRule {
 
     if ($PSCmdlet.ShouldProcess("$($Rule.principal_group) on $($Rule.target)", "$stateLabel rule $($Rule.id)")) {
         if ($TargetEnabled -and $Rule.category -eq "JIT Elevation" -and $hours -gt 0) {
-            Register-JitRevocationTask -RuleId $Rule.id -PrincipalGroup $Rule.principal_group -TargetGroup "Domain Admins" -Hours $hours
+            $targetGroup = "Domain Admins"
+            if ($Rule.target -match "^CN=([^,]+),") { $targetGroup = $Matches[1] }
+            elseif ($Rule.target -match "Local Administrators") { $targetGroup = "Administrators" }
+            Register-JitRevocationTask -RuleId $Rule.id -PrincipalGroup $Rule.principal_group -TargetGroup $targetGroup -Hours $hours
         }
         $jitSuffix = if ($hours -gt 0) { " (JIT ${hours}h)" } else { "" }
         Write-PermAudit -Action $stateLabel -RuleId $Rule.id -Detail "$($Rule.principal_group) -> $($Rule.target)$jitSuffix"

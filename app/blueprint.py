@@ -788,6 +788,22 @@ def _client_readme_text(blueprint: Dict[str, Any]) -> str:
     )
 
 
+def _render_client_script(script_text: str, blueprint: Dict[str, Any]) -> str:
+    """Inject custom blueprint domain, DC IP, target OU, and drive letters into client scripts."""
+    cfg = _build_client_config(blueprint)
+    replacements = {
+        '"corp.local"': f'"{cfg["domain_fqdn"]}"',
+        '"192.168.10.10"': f'"{cfg["dc_ip"]}"',
+        '"OU=Workstations,OU=_Tier2,DC=corp,DC=local"': f'"{cfg["target_ou"]}"',
+        '"V:"': f'"{cfg["home_drive"]}"',
+        '"S:"': f'"{cfg["dept_drive"]}"',
+    }
+    rendered = script_text
+    for default_token, custom_val in replacements.items():
+        rendered = rendered.replace(default_token, custom_val)
+    return rendered
+
+
 def export_bundle(blueprint: Dict[str, Any], export_root: Optional[Path] = None) -> Dict[str, Any]:
     """Validate and write domain-blueprint.json + pre-configured client-bundle/ + ad-forge-bundle.zip."""
     clean = sanitize_blueprint(blueprint)
@@ -816,7 +832,8 @@ def export_bundle(blueprint: Dict[str, Any], export_root: Optional[Path] = None)
     for script_name in ("Join-Domain.ps1", "Verify-ClientSecurity.ps1", "Unjoin-Cleanup.ps1"):
         src_file = client_src / script_name
         if src_file.exists():
-            shutil.copy2(src_file, client_bundle_dir / script_name)
+            rendered = _render_client_script(src_file.read_text(encoding="utf-8"), clean)
+            (client_bundle_dir / script_name).write_text(rendered, encoding="utf-8")
             copied_scripts.append(script_name)
 
     zip_bytes = build_bundle_zip_bytes(clean)
@@ -856,7 +873,8 @@ def build_bundle_zip_bytes(blueprint: Dict[str, Any]) -> bytes:
         for script_name in ("Join-Domain.ps1", "Verify-ClientSecurity.ps1", "Unjoin-Cleanup.ps1"):
             src_file = client_src / script_name
             if src_file.exists():
-                zf.writestr(f"client-bundle/{script_name}", src_file.read_text(encoding="utf-8"))
+                rendered = _render_client_script(src_file.read_text(encoding="utf-8"), clean)
+                zf.writestr(f"client-bundle/{script_name}", rendered)
     return buf.getvalue()
 
 

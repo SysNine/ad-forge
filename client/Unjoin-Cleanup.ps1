@@ -4,6 +4,10 @@
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
+    [string]$ExpectedDomain = "corp.local",
+    [string]$DcIp = "192.168.10.10",
+    [string]$HomeDrive = "V:",
+    [string]$DeptDrive = "S:",
     [string]$WorkgroupName = "WORKGROUP",
     [switch]$NoRebootPrompt
 )
@@ -35,10 +39,13 @@ foreach ($nic in (Get-NetAdapter | Where-Object { $_.Status -eq "Up" })) {
     }
 }
 
-# Remove mapped V: and S: drives if present
-foreach ($drive in @("V", "S")) {
-    if (Get-PSDrive -Name $drive -ErrorAction SilentlyContinue) {
-        net use "${drive}:" /delete /y 2>$null | Out-Null
+Write-Host "=== AD-Forge Client Unjoin & Cleanup ($ExpectedDomain @ $DcIp) ===" -ForegroundColor Cyan
+
+# Remove mapped home and department drives if present
+foreach ($driveLetter in @($HomeDrive, $DeptDrive)) {
+    $driveName = $driveLetter.TrimEnd(":")
+    if ($driveName -and (Get-PSDrive -Name $driveName -ErrorAction SilentlyContinue)) {
+        net use "${driveName}:" /delete /y 2>$null | Out-Null
     }
 }
 

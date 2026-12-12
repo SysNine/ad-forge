@@ -101,6 +101,8 @@ def test_jit_hours_bounds_validated() -> None:
 
 def test_export_bundle_and_zip_archive(tmp_path: Path) -> None:
     bp = build_blueprint("small_office")
+    bp["network"]["domain_fqdn"] = "lab.sysnine.internal"
+    bp["network"]["static_ip"] = "10.44.0.10"
     result = export_bundle(bp, export_root=tmp_path)
 
     assert Path(result["blueprint_path"]).is_file()
@@ -120,8 +122,15 @@ def test_export_bundle_and_zip_archive(tmp_path: Path) -> None:
         assert "client-bundle/Unjoin-Cleanup.ps1" in names
 
         cfg = json.loads(zf.read("client-bundle/client-config.json").decode("utf-8"))
-        assert cfg["domain_fqdn"] == bp["network"]["domain_fqdn"]
-        assert cfg["dc_ip"] == bp["network"]["static_ip"]
+        assert cfg["domain_fqdn"] == "lab.sysnine.internal"
+        assert cfg["dc_ip"] == "10.44.0.10"
+
+        for script_name in ("Join-Domain.ps1", "Verify-ClientSecurity.ps1", "Unjoin-Cleanup.ps1"):
+            script_body = zf.read(f"client-bundle/{script_name}").decode("utf-8")
+            assert "lab.sysnine.internal" in script_body
+            assert "10.44.0.10" in script_body
+            assert "corp.local" not in script_body
+            assert "{{" not in script_body
 
 
 def test_all_powershell_scripts_present() -> None:

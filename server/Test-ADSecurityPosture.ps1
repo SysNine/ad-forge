@@ -31,10 +31,12 @@ function Add-CheckResult {
     })
 }
 
-# 1. SMBv1 Disabled
+# 1. SMBv1 Disabled & SMB Signing
 $smbCfg = Get-SmbServerConfiguration -ErrorAction SilentlyContinue
-Add-CheckResult "disable_smbv1" "Disable SMBv1 Protocol" ($null -ne $smbCfg -and -not $smbCfg.EnableSMB1Protocol) 10 "EnableSMB1Protocol=$($smbCfg.EnableSMB1Protocol)"
-Add-CheckResult "enforce_smb_signing" "Enforce SMB Signing" ($null -ne $smbCfg -and $smbCfg.RequireSecuritySignature) 10 "RequireSecuritySignature=$($smbCfg.RequireSecuritySignature)"
+$smb1Val = if ($null -ne $smbCfg) { $smbCfg.EnableSMB1Protocol } else { "Unavailable" }
+$smbSigVal = if ($null -ne $smbCfg) { $smbCfg.RequireSecuritySignature } else { "Unavailable" }
+Add-CheckResult "disable_smbv1" "Disable SMBv1 Protocol" ($null -ne $smbCfg -and -not $smbCfg.EnableSMB1Protocol) 10 "EnableSMB1Protocol=$smb1Val"
+Add-CheckResult "enforce_smb_signing" "Enforce SMB Signing" ($null -ne $smbCfg -and $smbCfg.RequireSecuritySignature) 10 "RequireSecuritySignature=$smbSigVal"
 
 # 2. LLMNR Disabled
 $llmnr = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient" -Name "EnableMulticast" -ErrorAction SilentlyContinue).EnableMulticast
@@ -56,15 +58,16 @@ Add-CheckResult "restrict_anonymous_ldap" "Restrict Anonymous LDAP" ($anon -ge 1
 
 # 6. DC Print Spooler Disabled
 $spooler = Get-Service -Name Spooler -ErrorAction SilentlyContinue
-Add-CheckResult "disable_dc_print_spooler" "Disable DC Print Spooler" ($null -eq $spooler -or $spooler.StartType -eq "Disabled") 10 "Spooler StartType=$($spooler.StartType)"
+$spoolerType = if ($null -ne $spooler) { $spooler.StartType } else { "NotInstalled" }
+Add-CheckResult "disable_dc_print_spooler" "Disable DC Print Spooler" ($null -eq $spooler -or $spooler.StartType -eq "Disabled") 10 "Spooler StartType=$spoolerType"
 
 # 7. PowerShell Script Block Logging
 $sbl = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging" -Name "EnableScriptBlockLogging" -ErrorAction SilentlyContinue).EnableScriptBlockLogging
 Add-CheckResult "powershell_script_block_logging" "PowerShell Script Block Logging" ($sbl -eq 1) 8 "EnableScriptBlockLogging=$sbl"
 
 # 8. Windows Firewall Lockdown
-$fwOff = Get-NetFirewallProfile -ErrorAction SilentlyContinue | Where-Object { -not $_.Enabled }
-Add-CheckResult "windows_firewall_lockdown" "Windows Firewall Lockdown" ($null -eq $fwOff) 8 "All profiles enabled=$($null -eq $fwOff)"
+$fwOff = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | Where-Object { -not $_.Enabled })
+Add-CheckResult "windows_firewall_lockdown" "Windows Firewall Lockdown" ($fwOff.Count -eq 0) 8 "DisabledProfiles=$($fwOff.Count)"
 
 # 9. Host NTFS Lockdown
 $secretsAcl = Get-Acl -Path (Join-Path $RepoRoot "secrets") -ErrorAction SilentlyContinue

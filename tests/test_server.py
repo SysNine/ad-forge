@@ -17,7 +17,8 @@ from app.server import AppState, create_server
 
 @pytest.fixture()
 def live_server(tmp_path: Path) -> Tuple[str, AppState]:
-    httpd, state = create_server(host="127.0.0.1", port=0, export_dir=tmp_path)
+    audit_log = tmp_path / "logs" / "permissions-audit.log"
+    httpd, state = create_server(host="127.0.0.1", port=0, export_dir=tmp_path, audit_log_path=audit_log)
     port = httpd.server_address[1]
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -106,19 +107,25 @@ def test_export_zip_and_live_permission_toggle(live_server: Tuple[str, AppState]
             assert "domain-blueprint.json" in zf.namelist()
             assert "client-bundle/Join-Domain.ps1" in zf.namelist()
 
-    # Toggle permission live & check audit log entry
-    req_toggle = urllib.request.Request(
-        f"{base_url}/api/permissions/toggle",
-        data=json.dumps({"id": "perm-jit-domain-admin", "enabled": True, "jit_hours": 2}).encode("utf-8"),
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "X-ADForge-Token": state.session_token,
-        },
-    )
-    with urllib.request.urlopen(req_toggle) as resp:
-        assert resp.status == 200
-        data = json.loads(resp.read().decode("utf-8"))
-        assert data["rule"]["enabled"] is True
-        assert "perm-jit-domain-admin" in data["audit_entry"]
-        assert data["audit_entry"] == data["audit_log"][-1]
+    # Toggle permission live ON & OFF and check audit log persists to disk
+    for desired in (True, False):
+        req_toggle = urllib.request.Request(
+            f"{base_url}/api/permissions/toggle",
+            data=json.dumps({"id": "perm-jit-domain-admin", "enabled": desired, "jit_hours": 2}).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-ADForge-Token": state.session_token,
+            },
+        )
+        with urllib.request.urlopen(req_toggle) as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data["rule"]["enabled"] is desired
+            assert "perm-jit-domain-admin" in data["audit_entry"]
+            assert data["audit_entry"] == data["audit_log"][-1]
+
+    assert state.audit_log_path.is_file()
+    log_text = state.audit_log_path.read_text(encoding="utf-8")
+    assert "ENABLED  perm-jit-domain-admin" in log_text
+    assert "STAGED   perm-jit-domain-admin" in log_text
