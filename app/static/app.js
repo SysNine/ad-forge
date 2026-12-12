@@ -98,6 +98,10 @@
     document.getElementById("net-gw").value = bp.network.gateway;
     document.getElementById("net-dns").value = bp.network.dns_forwarders.join(", ");
     document.getElementById("net-rdns").checked = Boolean(bp.network.reverse_dns_zone);
+    document.getElementById("net-sec-enable").checked = Boolean(bp.network.enable_secondary_dc);
+    document.getElementById("net-sec-host").value = bp.network.secondary_dc_hostname || "DC02";
+    document.getElementById("net-sec-ip").value = bp.network.secondary_dc_ip || "192.168.10.11";
+    document.getElementById("secondary-dc-fields").classList.toggle("hidden", !bp.network.enable_secondary_dc);
 
     document.getElementById("store-home-letter").value = bp.storage.home_drive_letter;
     document.getElementById("store-home-root").value = bp.storage.home_share_root;
@@ -134,6 +138,9 @@
     bp.network.subnet_mask = document.getElementById("net-mask").value.trim();
     bp.network.gateway = document.getElementById("net-gw").value.trim();
     bp.network.reverse_dns_zone = document.getElementById("net-rdns").checked;
+    bp.network.enable_secondary_dc = document.getElementById("net-sec-enable").checked;
+    bp.network.secondary_dc_hostname = document.getElementById("net-sec-host").value.trim() || "DC02";
+    bp.network.secondary_dc_ip = document.getElementById("net-sec-ip").value.trim();
     bp.network.dns_forwarders = document
       .getElementById("net-dns")
       .value.split(",")
@@ -447,11 +454,19 @@
     const bp = appState.blueprint;
     const enabledPerms = bp.permissions.filter((p) => p.enabled).length;
     const activeHardening = Object.values(bp.hardening).filter(Boolean).length;
+    const dcSummary = bp.network.enable_secondary_dc
+      ? `${bp.network.dc_hostname} + ${bp.network.secondary_dc_hostname} (HA)`
+      : `${bp.network.dc_hostname} (Single DC)`;
+
+    const launchCmd = bp.network.enable_secondary_dc
+      ? `# Primary DC (${bp.network.dc_hostname}):\n.\\server\\Start-ADForge.ps1 -BlueprintPath .\\exports\\domain-blueprint.json -SignScripts\n\n# Secondary Replica DC (${bp.network.secondary_dc_hostname} @ ${bp.network.secondary_dc_ip}):\n.\\server\\Add-ReplicaDC.ps1 -BlueprintPath .\\exports\\domain-blueprint.json -SignScripts`
+      : `.\\server\\Start-ADForge.ps1 -BlueprintPath .\\exports\\domain-blueprint.json -SignScripts`;
+    document.getElementById("server-launch-cmd").textContent = launchCmd;
 
     document.getElementById("export-summary-cards").innerHTML = `
       <div class="card-elevated">
-        <div style="font-size:0.72rem; color:var(--nord4); font-family:var(--font-mono);">DOMAIN / TOP ADMIN</div>
-        <div style="font-weight:700; color:var(--nord8); margin-top:4px;">${esc(bp.network.domain_fqdn)}</div>
+        <div style="font-size:0.72rem; color:var(--nord4); font-family:var(--font-mono);">DOMAIN &amp; DC TOPOLOGY</div>
+        <div style="font-weight:700; color:var(--nord8); margin-top:4px;">${esc(bp.network.domain_fqdn)} · ${esc(dcSummary)}</div>
         <div class="perm-meta">${esc(bp.top_admin.username)} (${esc(bp.top_admin.tier0_group_name)})</div>
       </div>
       <div class="card-elevated">
@@ -582,6 +597,27 @@
       </div>
     `;
 
+    // DC Topology & AD Replication Health
+    const topo = p.dc_topology;
+    if (topo) {
+      const replPill = document.getElementById("console-repl-pill");
+      replPill.className = topo.replication_failures === 0 ? "pill pill-green" : "pill pill-red";
+      replPill.textContent = `${topo.ha_enabled ? "HA Active" : "Single DC"} · ${topo.replication_failures} Replication Failures · Synced ${topo.last_sync}`;
+      document.getElementById("console-dc-topology").innerHTML = topo.controllers
+        .map(
+          (dc) => `
+          <div class="card-elevated" style="border-left:4px solid var(--nord14);">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+              <strong>${esc(dc.hostname)}</strong>
+              <span class="pill pill-green">${esc(dc.status.toUpperCase())}</span>
+            </div>
+            <div class="perm-meta" style="color:var(--nord8); margin-bottom:4px;">${esc(dc.ip)} · ${esc(dc.role)}</div>
+            <div class="perm-meta">Inbound: ${esc(dc.inbound_sync)} | Outbound: ${esc(dc.outbound_sync)}</div>
+          </div>`
+        )
+        .join("");
+    }
+
     document.getElementById("console-hardening-grid").innerHTML = p.controls
       .map((c) => {
         const pass = c.status === "pass";
@@ -701,6 +737,10 @@
 
     document.getElementById("mode-wizard-btn").addEventListener("click", () => switchMode("wizard"));
     document.getElementById("mode-console-btn").addEventListener("click", () => switchMode("console"));
+    document.getElementById("net-sec-enable").addEventListener("change", (e) => {
+      appState.blueprint.network.enable_secondary_dc = e.target.checked;
+      document.getElementById("secondary-dc-fields").classList.toggle("hidden", !e.target.checked);
+    });
     document.querySelectorAll("#wizard-stepper .step-tab").forEach((tab) => {
       tab.addEventListener("click", () => setStep(Number(tab.dataset.step)));
     });

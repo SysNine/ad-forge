@@ -133,9 +133,57 @@ def test_export_bundle_and_zip_archive(tmp_path: Path) -> None:
             assert "{{" not in script_body
 
 
+def test_secondary_dc_validation_and_dual_dns_client_injection() -> None:
+    schema = _load_schema()
+    bp = build_blueprint("homelab")
+    bp["network"]["domain_fqdn"] = "ha.sysnine.internal"
+    bp["network"]["static_ip"] = "10.0.0.10"
+    bp["network"]["enable_secondary_dc"] = True
+    bp["network"]["secondary_dc_hostname"] = "DC02"
+    bp["network"]["secondary_dc_ip"] = "10.0.0.11"
+
+    ok, errors = validate_blueprint(bp)
+    assert ok, errors
+    jsonschema.validate(instance=bp, schema=schema)
+
+    # Verify dual-DNS injected into Join-Domain.ps1 & client-config.json
+    zip_bytes = build_bundle_zip_bytes(bp)
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        cfg = json.loads(zf.read("client-bundle/client-config.json").decode("utf-8"))
+        assert cfg["enable_secondary_dc"] is True
+        assert cfg["secondary_dc_hostname"] == "DC02"
+        assert cfg["secondary_dc_ip"] == "10.0.0.11"
+        assert cfg["dns_servers"] == ["10.0.0.10", "10.0.0.11"]
+
+        join_ps = zf.read("client-bundle/Join-Domain.ps1").decode("utf-8")
+        assert '[string]$DcIp = "10.0.0.10"' in join_ps
+        assert '[string]$SecondaryDcIp = "10.0.0.11"' in join_ps
+
+    # Verify single-DNS when secondary DC disabled
+    bp_single = build_blueprint("homelab")
+    bp_single["network"]["enable_secondary_dc"] = False
+    zip_single = build_bundle_zip_bytes(bp_single)
+    with zipfile.ZipFile(io.BytesIO(zip_single), "r") as zf:
+        cfg_s = json.loads(zf.read("client-bundle/client-config.json").decode("utf-8"))
+        assert cfg_s["enable_secondary_dc"] is False
+        assert cfg_s["secondary_dc_ip"] == ""
+        assert cfg_s["dns_servers"] == [bp_single["network"]["static_ip"]]
+        join_s = zf.read("client-bundle/Join-Domain.ps1").decode("utf-8")
+        assert '[string]$SecondaryDcIp = ""' in join_s
+
+    # Duplicate DC1/DC2 IP must be rejected
+    bp_dup = build_blueprint("homelab")
+    bp_dup["network"]["enable_secondary_dc"] = True
+    bp_dup["network"]["secondary_dc_ip"] = bp_dup["network"]["static_ip"]
+    ok_dup, err_dup = validate_blueprint(bp_dup)
+    assert not ok_dup
+    assert any("secondary_dc_ip" in e for e in err_dup)
+
+
 def test_all_powershell_scripts_present() -> None:
     expected = [
         PROJECT_ROOT / "server" / "Start-ADForge.ps1",
+        PROJECT_ROOT / "server" / "Add-ReplicaDC.ps1",
         PROJECT_ROOT / "server" / "Set-ADForgePermissions.ps1",
         PROJECT_ROOT / "server" / "Restore-ADForgeSnapshot.ps1",
         PROJECT_ROOT / "server" / "Protect-ADForgeHost.ps1",

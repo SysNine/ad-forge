@@ -84,16 +84,37 @@ try {
 } catch { }
 Add-CheckResult "protected_users_and_aes256_kerberos" "Protected Users & AES-256 Kerberos" ($puCount -gt 0) 8 "Protected Users members=$puCount"
 
+# 11. Domain Controller Topology & AD Replication Health
+$dcList = @()
+$replFailures = @()
+$replPartners = @()
+try {
+    $dcList = @(Get-ADDomainController -Filter * -ErrorAction Stop | Select-Object HostName, IPv4Address, IsGlobalCatalog, Site, OperationMasterRoles)
+    $replPartners = @(Get-ADReplicationPartnerMetadata -Target $env:COMPUTERNAME -Scope Server -ErrorAction SilentlyContinue)
+    $replFailures = @(Get-ADReplicationFailure -Target $env:COMPUTERNAME -Scope Server -ErrorAction SilentlyContinue)
+} catch { }
+
+$haActive = $dcList.Count -ge 2
+$replHealthy = ($replFailures.Count -eq 0)
+Add-CheckResult "dc_ha_replication" "DC High Availability & Replication" ($haActive -and $replHealthy) 8 "DCs=$($dcList.Count), Partners=$($replPartners.Count), ReplFailures=$($replFailures.Count)"
+
 $totalWeight = ($checks | Measure-Object -Property weight -Sum).Sum
 $earned = ($checks | Where-Object { $_.passed } | Measure-Object -Property weight -Sum).Sum
 if ($null -eq $earned) { $earned = 0 }
 $score = if ($totalWeight -gt 0) { [int][math]::Round(($earned / $totalWeight) * 100) } else { 0 }
 
 $posture = [pscustomobject]@{
-    generated_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-    hostname     = $env:COMPUTERNAME
-    score        = $score
-    checks       = $checks
+    generated_at       = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    hostname           = $env:COMPUTERNAME
+    score              = $score
+    dc_topology        = $dcList
+    replication_health = [pscustomobject]@{
+        ha_enabled     = $haActive
+        partner_count  = $replPartners.Count
+        failure_count  = $replFailures.Count
+        status         = if ($replHealthy) { "healthy" } else { "degraded" }
+    }
+    checks             = $checks
 }
 $posture | ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $StateDir "posture.json") -Encoding UTF8
 
@@ -104,6 +125,20 @@ $lines = @(
     "- **Generated (UTC):** $($posture.generated_at)",
     "- **Domain Controller:** $($env:COMPUTERNAME)",
     "- **Security Posture Score:** **$score / 100**",
+    "- **Domain Controllers:** $($dcList.Count) ($(if ($haActive) { 'High Availability Active' } else { 'Single DC' }))",
+    "- **AD Replication Health:** $($posture.replication_health.status.ToUpper()) ($($replFailures.Count) failure(s))",
+    "",
+    "## Domain Controller Topology",
+    "",
+    "| Hostname | IPv4 | Global Catalog | Site |",
+    "| --- | --- | --- | --- |"
+)
+foreach ($dc in $dcList) {
+    $lines += "| $($dc.HostName) | $($dc.IPv4Address) | $($dc.IsGlobalCatalog) | $($dc.Site) |"
+}
+$lines += @(
+    "",
+    "## Security Hardening Checks",
     "",
     "| Control | Status | Details |",
     "| --- | --- | --- |"

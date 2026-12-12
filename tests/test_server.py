@@ -54,6 +54,10 @@ def test_health_presets_and_injected_token_in_index(live_server: Tuple[str, AppS
         preview = json.loads(resp.read().decode("utf-8"))
         assert preview["posture_score"] == 96
         assert preview["host_lockdown"]["ntfs_acls"]["status"] == "enforced"
+        assert preview["dc_topology"]["ha_enabled"] is True
+        assert preview["dc_topology"]["replication_failures"] == 0
+        dc_hosts = [dc["hostname"] for dc in preview["dc_topology"]["controllers"]]
+        assert "DC01.corp.local" in dc_hosts and "DC02.corp.local" in dc_hosts
 
 
 def test_post_endpoints_require_valid_session_token(live_server: Tuple[str, AppState]) -> None:

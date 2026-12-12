@@ -178,6 +178,9 @@ SCENARIO_PACKS: Dict[str, Dict[str, Any]] = {
             "gateway": "192.168.10.1",
             "reverse_dns_zone": True,
             "dns_forwarders": ["1.1.1.1", "9.9.9.9"],
+            "enable_secondary_dc": False,
+            "secondary_dc_hostname": "DC02",
+            "secondary_dc_ip": "192.168.10.11",
         },
         "organization": {
             "departments": ["Infrastructure", "Security", "Engineering", "Operations"],
@@ -219,6 +222,9 @@ SCENARIO_PACKS: Dict[str, Dict[str, Any]] = {
             "gateway": "10.20.10.1",
             "reverse_dns_zone": True,
             "dns_forwarders": ["1.1.1.1", "9.9.9.9"],
+            "enable_secondary_dc": True,
+            "secondary_dc_hostname": "DC02",
+            "secondary_dc_ip": "10.20.10.11",
         },
         "organization": {
             "departments": ["IT", "Finance", "HR", "Engineering", "Sales"],
@@ -262,6 +268,9 @@ SCENARIO_PACKS: Dict[str, Dict[str, Any]] = {
             "gateway": "10.0.100.1",
             "reverse_dns_zone": True,
             "dns_forwarders": ["9.9.9.9", "1.1.1.1"],
+            "enable_secondary_dc": True,
+            "secondary_dc_hostname": "ZT-DC02",
+            "secondary_dc_ip": "10.0.100.11",
         },
         "organization": {
             "departments": ["SecOps", "Platform", "Identity", "Compliance", "Finance"],
@@ -326,6 +335,9 @@ def sanitize_blueprint(raw: Dict[str, Any]) -> Dict[str, Any]:
         net["subnet_mask"] = sanitize_text(net.get("subnet_mask", ""), 45)
         net["gateway"] = sanitize_text(net.get("gateway", ""), 45)
         net["reverse_dns_zone"] = bool(net.get("reverse_dns_zone", True))
+        net["enable_secondary_dc"] = bool(net.get("enable_secondary_dc", False))
+        net["secondary_dc_hostname"] = sanitize_text(net.get("secondary_dc_hostname", "DC02"), 63) or "DC02"
+        net["secondary_dc_ip"] = sanitize_text(net.get("secondary_dc_ip", ""), 45)
         if isinstance(net.get("dns_forwarders"), list):
             net["dns_forwarders"] = [sanitize_text(ip, 45) for ip in net["dns_forwarders"] if str(ip).strip()]
 
@@ -674,6 +686,20 @@ def validate_blueprint(data: Dict[str, Any]) -> Tuple[bool, List[str]]:
             errors.append(f"network.{ip_field} must be a valid IPv4 address")
     if not isinstance(net.get("reverse_dns_zone"), bool):
         errors.append("network.reverse_dns_zone must be a boolean")
+    enable_sec = net.get("enable_secondary_dc", False)
+    if not isinstance(enable_sec, bool):
+        errors.append("network.enable_secondary_dc must be a boolean")
+    elif enable_sec:
+        sec_host = str(net.get("secondary_dc_hostname", "")).strip()
+        sec_ip = str(net.get("secondary_dc_ip", "")).strip()
+        if not SAFE_IDENTIFIER_RE.match(sec_host):
+            errors.append("network.secondary_dc_hostname must be a valid hostname when secondary DC is enabled")
+        if sec_host.lower() == str(net.get("dc_hostname", "")).strip().lower():
+            errors.append("network.secondary_dc_hostname must differ from network.dc_hostname")
+        if not _is_valid_ipv4(sec_ip):
+            errors.append("network.secondary_dc_ip must be a valid IPv4 address when secondary DC is enabled")
+        elif sec_ip == str(net.get("static_ip", "")).strip():
+            errors.append("network.secondary_dc_ip must differ from primary network.static_ip")
     forwarders = net.get("dns_forwarders", [])
     if not isinstance(forwarders, list) or not forwarders or not all(_is_valid_ipv4(str(ip)) for ip in forwarders):
         errors.append("network.dns_forwarders must be a non-empty list of valid IPv4 addresses")
@@ -759,11 +785,18 @@ def validate_blueprint(data: Dict[str, Any]) -> Tuple[bool, List[str]]:
 def _build_client_config(blueprint: Dict[str, Any]) -> Dict[str, Any]:
     net = blueprint["network"]
     dn = ",".join(f"DC={part}" for part in net["domain_fqdn"].split(".") if part)
+    sec_enabled = bool(net.get("enable_secondary_dc", False))
+    sec_ip = str(net.get("secondary_dc_ip", "")).strip() if sec_enabled else ""
+    sec_host = str(net.get("secondary_dc_hostname", "DC02")).strip() if sec_enabled else ""
     return {
         "domain_fqdn": net["domain_fqdn"],
         "netbios_name": net["netbios_name"],
         "dc_hostname": net["dc_hostname"],
         "dc_ip": net["static_ip"],
+        "enable_secondary_dc": sec_enabled,
+        "secondary_dc_hostname": sec_host,
+        "secondary_dc_ip": sec_ip,
+        "dns_servers": [net["static_ip"], sec_ip] if sec_ip else [net["static_ip"]],
         "target_ou": f"OU=Workstations,OU=_Tier2,{dn}",
         "home_drive": blueprint["storage"]["home_drive_letter"],
         "dept_drive": blueprint["storage"]["dept_drive_letter"],
@@ -789,11 +822,12 @@ def _client_readme_text(blueprint: Dict[str, Any]) -> str:
 
 
 def _render_client_script(script_text: str, blueprint: Dict[str, Any]) -> str:
-    """Inject custom blueprint domain, DC IP, target OU, and drive letters into client scripts."""
+    """Inject custom blueprint domain, DC1/DC2 IPs, target OU, and drive letters into client scripts."""
     cfg = _build_client_config(blueprint)
     replacements = {
         '"corp.local"': f'"{cfg["domain_fqdn"]}"',
         '"192.168.10.10"': f'"{cfg["dc_ip"]}"',
+        '[string]$SecondaryDcIp = ""': f'[string]$SecondaryDcIp = "{cfg["secondary_dc_ip"]}"',
         '"OU=Workstations,OU=_Tier2,DC=corp,DC=local"': f'"{cfg["target_ou"]}"',
         '"V:"': f'"{cfg["home_drive"]}"',
         '"S:"': f'"{cfg["dept_drive"]}"',
@@ -914,12 +948,37 @@ def build_live_preview_state() -> Dict[str, Any]:
         "script_signing": {"status": "enforced", "detail": "AllSigned GPO + local code-signing cert"},
     }
 
+    dc_topology = {
+        "ha_enabled": True,
+        "replication_status": "healthy",
+        "replication_failures": 0,
+        "last_sync": "1m ago",
+        "controllers": [
+            {
+                "hostname": "DC01.corp.local",
+                "ip": "192.168.10.10",
+                "role": "Primary DC (FSMO Holder + Global Catalog + DNS)",
+                "inbound_sync": "Healthy (0 failures)",
+                "outbound_sync": "Healthy (0 failures)",
+                "status": "online",
+            },
+            {
+                "hostname": "DC02.corp.local",
+                "ip": "192.168.10.11",
+                "role": "Secondary Replica DC (Global Catalog + Secondary DNS)",
+                "inbound_sync": "Healthy (0 failures)",
+                "outbound_sync": "Healthy (0 failures)",
+                "status": "online",
+            },
+        ],
+    }
+
     ou_tree = [
         {
             "tier": "Tier-0",
             "ou": "OU=_Tier0,DC=corp,DC=local",
-            "description": "Domain Controllers, GRP-Tier0-ADForgeAdmins, Protected Users & BreakGlass-Admin",
-            "objects": ["DC01 (Server 2022)", "adforge-admin (Protected Users)", "BreakGlass-Admin (Offline/Sealed)"],
+            "description": "Domain Controllers (DC01 + DC02 HA), GRP-Tier0-ADForgeAdmins, Protected Users & BreakGlass-Admin",
+            "objects": ["DC01 (Primary FSMO)", "DC02 (HA Replica GC)", "adforge-admin (Protected Users)", "BreakGlass-Admin (Offline/Sealed)"],
         },
         {
             "tier": "Tier-1",
@@ -944,13 +1003,23 @@ def build_live_preview_state() -> Dict[str, Any]:
     joined_clients = [
         {
             "hostname": "DC01.corp.local",
-            "role": "Domain Controller (Tier-0)",
+            "role": "Primary DC (Tier-0 FSMO)",
             "os": "Windows Server 2022 Datacenter",
             "ip": "192.168.10.10",
             "laps": "N/A (DC)",
             "bitlocker": "Escrowed",
             "status": "online",
             "last_seen": "Just now",
+        },
+        {
+            "hostname": "DC02.corp.local",
+            "role": "Replica DC (Tier-0 HA)",
+            "os": "Windows Server 2022 Datacenter",
+            "ip": "192.168.10.11",
+            "laps": "N/A (DC)",
+            "bitlocker": "Escrowed",
+            "status": "online",
+            "last_seen": "1m ago",
         },
         {
             "hostname": "SRV-APP01.corp.local",
@@ -1012,6 +1081,7 @@ def build_live_preview_state() -> Dict[str, Any]:
         "posture_score": 96,
         "passing_controls": 12,
         "total_controls": 13,
+        "dc_topology": dc_topology,
         "host_lockdown": host_lockdown,
         "controls": controls_status,
         "permissions": bp["permissions"],

@@ -52,6 +52,9 @@
         "subnet_mask": { "type": "string", "minLength": 7 },
         "gateway": { "type": "string", "minLength": 7 },
         "reverse_dns_zone": { "type": "boolean" },
+        "enable_secondary_dc": { "type": "boolean" },
+        "secondary_dc_hostname": { "type": "string", "maxLength": 63 },
+        "secondary_dc_ip": { "type": "string", "maxLength": 45 },
         "dns_forwarders": {
           "type": "array",
           "minItems": 1,

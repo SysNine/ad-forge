@@ -12,6 +12,7 @@ param(
     [string]$ConfigPath = (Join-Path $PSScriptRoot "client-config.json"),
     [string]$DomainFqdn = "corp.local",
     [string]$DcIp = "192.168.10.10",
+    [string]$SecondaryDcIp = "",
     [string]$TargetOu = "OU=Workstations,OU=_Tier2,DC=corp,DC=local",
     [switch]$NoRebootPrompt
 )
@@ -27,9 +28,10 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 if (Test-Path $ConfigPath) {
     $cfg = Get-Content -Path $ConfigPath -Raw | ConvertFrom-Json
-    if (-not $PSBoundParameters.ContainsKey("DomainFqdn") -and $cfg.domain_fqdn) { $DomainFqdn = [string]$cfg.domain_fqdn }
-    if (-not $PSBoundParameters.ContainsKey("DcIp") -and $cfg.dc_ip)             { $DcIp       = [string]$cfg.dc_ip }
-    if (-not $PSBoundParameters.ContainsKey("TargetOu") -and $cfg.target_ou)     { $TargetOu   = [string]$cfg.target_ou }
+    if (-not $PSBoundParameters.ContainsKey("DomainFqdn") -and $cfg.domain_fqdn)         { $DomainFqdn    = [string]$cfg.domain_fqdn }
+    if (-not $PSBoundParameters.ContainsKey("DcIp") -and $cfg.dc_ip)                     { $DcIp          = [string]$cfg.dc_ip }
+    if (-not $PSBoundParameters.ContainsKey("SecondaryDcIp") -and $cfg.secondary_dc_ip)  { $SecondaryDcIp = [string]$cfg.secondary_dc_ip }
+    if (-not $PSBoundParameters.ContainsKey("TargetOu") -and $cfg.target_ou)             { $TargetOu      = [string]$cfg.target_ou }
 }
 
 if (-not $DomainFqdn -or -not $DcIp) {
@@ -41,32 +43,46 @@ if ($DomainFqdn -notmatch "^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$") {
 if ($DcIp -notmatch "^(\d{1,3}\.){3}\d{1,3}$") {
     throw "Security validation failed: invalid DcIp '$DcIp'."
 }
+if ($SecondaryDcIp -and ($SecondaryDcIp -notmatch "^(\d{1,3}\.){3}\d{1,3}$")) {
+    throw "Security validation failed: invalid SecondaryDcIp '$SecondaryDcIp'."
+}
 if ($TargetOu -and ($TargetOu -notmatch "^[A-Za-z0-9=,_.\-\s]{1,256}$")) {
     throw "Security validation failed: invalid TargetOu '$TargetOu'."
 }
 
-Write-Host "=== AD-Forge Zero-Touch Client Join ($DomainFqdn @ $DcIp) ===" -ForegroundColor Cyan
+$dnsServers = if ($SecondaryDcIp) { @($DcIp, $SecondaryDcIp) } else { @($DcIp) }
+Write-Host "=== AD-Forge Zero-Touch Client Join ($DomainFqdn | DNS: $($dnsServers -join ', ')) ===" -ForegroundColor Cyan
 
-# 1. Auto-detect active NIC and set DNS to Domain Controller IP
+# 1. Auto-detect active NIC and set Primary (+ optional Secondary) DNS to Domain Controller IP(s)
 $nic = Get-NetAdapter | Where-Object { $_.Status -eq "Up" -and $_.HardwareInterface -eq $true } | Select-Object -First 1
 if (-not $nic) {
     $nic = Get-NetAdapter | Where-Object { $_.Status -eq "Up" } | Select-Object -First 1
 }
 if (-not $nic) { throw "No active network adapter found." }
 
-if ($PSCmdlet.ShouldProcess($nic.Name, "Set DNS server to $DcIp")) {
-    Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses @($DcIp)
+if ($PSCmdlet.ShouldProcess($nic.Name, "Set DNS servers to $($dnsServers -join ', ')")) {
+    Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses $dnsServers
     Clear-DnsClientCache
-    Write-Host "[OK] DNS on '$($nic.Name)' set to $DcIp" -ForegroundColor Green
+    Write-Host "[OK] DNS on '$($nic.Name)' set to $($dnsServers -join ', ')" -ForegroundColor Green
 }
 
 # 2. TCP port connectivity pre-check (53, 88, 389, 445) & DNS SRV check
 foreach ($port in @(53, 88, 389, 445)) {
     $tcp = Test-NetConnection -ComputerName $DcIp -Port $port -WarningAction SilentlyContinue
     if (-not $tcp.TcpTestSucceeded) {
-        throw "Connectivity pre-check failed: cannot reach ${DcIp}:${port}. Verify firewall/routing before joining."
+        throw "Connectivity pre-check failed: cannot reach primary DC ${DcIp}:${port}. Verify firewall/routing before joining."
     }
-    Write-Host "[OK] TCP ${DcIp}:${port} reachable" -ForegroundColor Green
+    Write-Host "[OK] Primary DC TCP ${DcIp}:${port} reachable" -ForegroundColor Green
+}
+if ($SecondaryDcIp) {
+    foreach ($port in @(53, 88, 389, 445)) {
+        $tcp2 = Test-NetConnection -ComputerName $SecondaryDcIp -Port $port -WarningAction SilentlyContinue
+        if ($tcp2.TcpTestSucceeded) {
+            Write-Host "[OK] Secondary DC TCP ${SecondaryDcIp}:${port} reachable" -ForegroundColor Green
+        } else {
+            Write-Warning "Secondary DC ${SecondaryDcIp}:${port} not yet reachable (failover DNS still configured)."
+        }
+    }
 }
 
 $srvRecord = "_ldap._tcp.dc._msdcs.$DomainFqdn"
