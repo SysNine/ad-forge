@@ -13,6 +13,9 @@ $RepoRoot = if ($RepoRootOverride) { $RepoRootOverride } else { Split-Path -Pare
 $LogsDir  = Join-Path $RepoRoot "logs"
 $AuditLog = Join-Path $LogsDir "permissions-audit.log"
 
+$AuditHelperPath = Join-Path $PSScriptRoot "Write-ADForgeAudit.ps1"
+if (Test-Path $AuditHelperPath) { . $AuditHelperPath }
+
 function Write-LockAudit {
     param([string]$Message)
     if (-not (Test-Path $LogsDir)) { New-Item -ItemType Directory -Path $LogsDir -Force | Out-Null }
@@ -77,6 +80,7 @@ function Invoke-ProtectHostMain {
         Set-ADForgeDirectoryAcl -Path $dir -Tier0Group $tier0Group
         Write-LockAudit "NTFS ACL locked on $dir (SYSTEM, Administrators, $tier0Group only)"
     }
+    Write-ADForgeAudit -Action "security_hardening" -Target $RepoRoot -Details "Locked NTFS ACLs on server/secrets/state/backups for $tier0Group (SignScripts=$SignScripts)" -Status "SUCCESS" -RepoRoot $RepoRoot -EventId 1021 | Out-Null
 
     if ($SignScripts) {
         if ($PSCmdlet.ShouldProcess($RepoRoot, "Generate local CodeSigning cert and enforce AllSigned GPO")) {

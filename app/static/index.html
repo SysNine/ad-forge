@@ -448,6 +448,39 @@
 
       <div class="card">
         <div class="section-title">
+          <span>Audit Trail (Last 50 Entries)</span>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <select id="audit-filter-action" aria-label="Filter by action" style="background:var(--nord0); color:var(--nord6); border:1px solid var(--nord3); border-radius:6px; padding:4px 8px; font-size:0.78rem;">
+              <option value="">All Actions</option>
+            </select>
+            <select id="audit-filter-status" aria-label="Filter by status" style="background:var(--nord0); color:var(--nord6); border:1px solid var(--nord3); border-radius:6px; padding:4px 8px; font-size:0.78rem;">
+              <option value="">All Statuses</option>
+              <option value="SUCCESS">SUCCESS</option>
+              <option value="FAILURE">FAILURE</option>
+            </select>
+            <button class="btn btn-sm" id="audit-refresh-btn">Refresh</button>
+            <span class="pill pill-muted">logs/audit.jsonl</span>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Actor</th>
+                <th>Action</th>
+                <th>Target</th>
+                <th>Details</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="console-audit-trail-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">
           <span>Live <code>permissions-audit.log</code> Feed</span>
           <span class="pill pill-muted">logs/permissions-audit.log</span>
         </div>

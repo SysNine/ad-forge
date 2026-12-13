@@ -23,6 +23,9 @@ $BackupsDir   = Join-Path $RepoRoot "backups"
 $ProgressFile = Join-Path $StateDir "progress.json"
 $AuditLogFile = Join-Path $LogsDir "permissions-audit.log"
 
+$AuditHelperPath = Join-Path $PSScriptRoot "Write-ADForgeAudit.ps1"
+if (Test-Path $AuditHelperPath) { . $AuditHelperPath }
+
 function Initialize-ADForgeDirectories {
     foreach ($dir in @($StateDir, $SecretsDir, $LogsDir, $BackupsDir)) {
         if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
@@ -143,6 +146,7 @@ function Test-AdminAuthorization {
             $members = @(Get-ADGroupMember -Identity $tier0Group -Recursive -ErrorAction SilentlyContinue | Select-Object -ExpandProperty SamAccountName)
             if ($members.Count -gt 0 -and ($members -notcontains $currentUser) -and ($currentUser -ne "Administrator") -and ($currentUser -ne "SYSTEM")) {
                 Write-AuditLog "DENY" "auth-guard" "Unauthorized user '$currentUser' is not a member of Tier-0 group '$tier0Group'"
+                Write-ADForgeAudit -Action "ad_domain_init" -Target $tier0Group -Details "Blocked unauthorized operator '$currentUser'" -Status "FAILURE" -Actor $currentUser -RepoRoot $RepoRoot -EventId 1003 | Out-Null
                 throw "Access denied: '$currentUser' must belong to '$tier0Group' to run AD-Forge on a promoted DC."
             }
             Write-AuditLog "AUTH" "auth-guard" "Verified '$currentUser' authorized for '$tier0Group'"
@@ -291,12 +295,14 @@ function Invoke-Stage1InstallAndPromote {
             -Force:$true
 
         Save-Progress -Stage "Stage2_ConfigureDomain" -BlueprintFile $BlueprintFile
+        Write-ADForgeAudit -Action "ad_domain_init" -Target $net.domain_fqdn -Details "Promoted primary DC $($net.dc_hostname) ($($net.static_ip))" -Status "SUCCESS" -RepoRoot $RepoRoot -EventId 1001 | Out-Null
         Restart-Computer -Force
     } catch {
         # Roll back progress.json and remove ADForge-Resume so a failed dcpromo doesn't trigger a resume loop on next boot
         Unregister-ResumeTask
         Save-Progress -Stage "Stage1_Failed" -BlueprintFile $BlueprintFile -ErrorMessage $_.Exception.Message
         Write-AuditLog "FAIL" "stage1" "Install-ADDSForest failed: $($_.Exception.Message)"
+        Write-ADForgeAudit -Action "ad_domain_init" -Target $net.domain_fqdn -Details "Install-ADDSForest failed: $($_.Exception.Message)" -Status "FAILURE" -RepoRoot $RepoRoot -EventId 1002 | Out-Null
         throw
     }
 }
@@ -430,6 +436,7 @@ function Invoke-Stage2ConfigureDomain {
     if ($credRecords.Count -gt 0) {
         $credRecords | Export-Csv -Path (Join-Path $SecretsDir "initial-credentials.csv") -NoTypeInformation -Encoding UTF8
     }
+    Write-ADForgeAudit -Action "ou_user_provision" -Target $dn -Details "OUs, $($Blueprint.organization.departments.Count) dept(s), $($credRecords.Count) new account(s) provisioned" -Status "SUCCESS" -RepoRoot $RepoRoot -EventId 1010 | Out-Null
 
     foreach ($shareDef in @(
         @{ Name = "Homes"; Path = $st.home_share_root },
@@ -504,6 +511,8 @@ function Invoke-Stage2ConfigureDomain {
         Set-ADForgeAuditSubcategory -Subcategory "Kerberos Service Ticket Operations"
         Set-ADForgeAuditSubcategory -Subcategory "Directory Service Changes"
     }
+    $enabledControls = @($h.PSObject.Properties | Where-Object { $_.Value -eq $true } | Select-Object -ExpandProperty Name)
+    Write-ADForgeAudit -Action "security_hardening" -Target $net.dc_hostname -Details "Applied $($enabledControls.Count) control(s): $($enabledControls -join ', ')" -Status "SUCCESS" -RepoRoot $RepoRoot -EventId 1020 | Out-Null
 
     & (Join-Path $PSScriptRoot "Set-ADForgePermissions.ps1") -BlueprintPath $BlueprintFile -RepoRootOverride $RepoRoot -Sync
     if ($h.host_execution_lockdown) {

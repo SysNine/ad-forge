@@ -14,7 +14,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -63,6 +63,7 @@ class AppState:
         self.export_dir = export_dir
         self.session_token: str = session_token or secrets.token_urlsafe(32)
         self.audit_log_path: Path = audit_log_path or (PROJECT_ROOT / "logs" / "permissions-audit.log")
+        self.audit_jsonl_path: Path = self.audit_log_path.parent / "audit.jsonl"
         self.preview_state: Dict[str, Any] = build_live_preview_state()
 
     def verify_token(self, provided: Optional[str]) -> bool:
@@ -78,6 +79,62 @@ class AppState:
         self.audit_log_path.parent.mkdir(parents=True, exist_ok=True)
         with self.audit_log_path.open("a", encoding="utf-8") as fh:
             fh.write(entry + "\n")
+
+    def append_audit_jsonl(
+        self,
+        actor: str,
+        action: str,
+        target: str,
+        details: str,
+        status: str = "SUCCESS",
+    ) -> Dict[str, str]:
+        record = {
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "actor": actor,
+            "action": action,
+            "target": target,
+            "details": details,
+            "status": status if status in ("SUCCESS", "FAILURE") else "SUCCESS",
+        }
+        self.audit_jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.audit_jsonl_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, separators=(",", ":")) + "\n")
+        return record
+
+    def read_audit_trail(
+        self,
+        limit: int = 50,
+        action_filter: str = "",
+        status_filter: str = "",
+    ) -> Dict[str, Any]:
+        capped = max(1, min(limit, 200))
+        all_entries: list[Dict[str, Any]] = []
+        actions_seen: set[str] = set()
+        if self.audit_jsonl_path.is_file():
+            for raw in self.audit_jsonl_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(item, dict):
+                    continue
+                act = str(item.get("action", ""))
+                if act:
+                    actions_seen.add(act)
+                if action_filter and act != action_filter:
+                    continue
+                if status_filter and str(item.get("status", "")).upper() != status_filter.upper():
+                    continue
+                all_entries.append(item)
+        recent = list(reversed(all_entries[-capped:]))
+        return {
+            "entries": recent,
+            "total": len(all_entries),
+            "actions": sorted(actions_seen),
+        }
 
     def toggle_permission(
         self,
@@ -96,6 +153,18 @@ class AppState:
                     jit_note = f" (JIT auto-expire: {rule['jit_hours']}h)" if rule.get("jit_hours") else ""
                     entry = f"[{ts}] LIVE  perm      {action} {rule_id} -> {rule['principal_group']}{jit_note}"
                     self._append_audit_file(entry)
+                    if rule.get("category") == "JIT Elevation":
+                        jsonl_action = "jit_privilege_grant" if rule["enabled"] else "jit_privilege_revoke"
+                    else:
+                        jsonl_action = "permission_enable" if rule["enabled"] else "permission_disable"
+                    actor = str(self.preview_state.get("top_admin", {}).get("username") or "adforge-admin")
+                    self.append_audit_jsonl(
+                        actor=actor,
+                        action=jsonl_action,
+                        target=str(rule.get("target", rule_id)),
+                        details=f"Rule {rule_id}: {rule['principal_group']}{jit_note}",
+                        status="SUCCESS",
+                    )
                     self.preview_state["audit_log"].append(entry)
                     self.preview_state["audit_log"] = self.preview_state["audit_log"][-60:]
                     return {
@@ -192,7 +261,8 @@ def make_handler(app_state: AppState) -> type[BaseHTTPRequestHandler]:
             self._send_bytes(HTTPStatus.OK, f"{mime or 'application/octet-stream'}; charset=utf-8", candidate.read_bytes())
 
         def do_GET(self) -> None:  # noqa: N802
-            path = urlparse(self.path).path
+            parsed_url = urlparse(self.path)
+            path = parsed_url.path
 
             if path == "/health":
                 self._send_json(
@@ -215,6 +285,24 @@ def make_handler(app_state: AppState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/preview-state":
                 self._send_json(HTTPStatus.OK, app_state.get_preview())
+                return
+
+            if path == "/api/audit-trail":
+                qs = parse_qs(parsed_url.query)
+                try:
+                    limit = int((qs.get("limit") or ["50"])[0])
+                except ValueError:
+                    limit = 50
+                action_filter = (qs.get("action") or [""])[0].strip()
+                status_filter = (qs.get("status") or [""])[0].strip()
+                self._send_json(
+                    HTTPStatus.OK,
+                    app_state.read_audit_trail(
+                        limit=limit,
+                        action_filter=action_filter,
+                        status_filter=status_filter,
+                    ),
+                )
                 return
 
             if path in ("/", "/index.html"):

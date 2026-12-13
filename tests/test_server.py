@@ -130,6 +130,33 @@ def test_export_zip_and_live_permission_toggle(live_server: Tuple[str, AppState]
     assert "ENABLED  perm-jit-domain-admin" in log_text
     assert "STAGED   perm-jit-domain-admin" in log_text
 
+    assert state.audit_jsonl_path.is_file()
+    jsonl_records = [json.loads(line) for line in state.audit_jsonl_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(jsonl_records) == 2
+    for rec in jsonl_records:
+        assert set(rec.keys()) == {"timestamp", "actor", "action", "target", "details", "status"}
+        assert rec["status"] == "SUCCESS"
+    assert [r["action"] for r in jsonl_records] == ["jit_privilege_grant", "jit_privilege_revoke"]
+
+    # Seed a failure hardening record and verify /api/audit-trail filtering + last-50 cap
+    state.append_audit_jsonl("adforge-admin", "security_hardening", "DC01", "SMBv1 check failed", status="FAILURE")
+    with urllib.request.urlopen(f"{base_url}/api/audit-trail?limit=50") as resp:
+        trail = json.loads(resp.read().decode("utf-8"))
+        assert resp.status == 200
+        assert trail["total"] == 3
+        assert len(trail["entries"]) == 3
+        assert trail["entries"][0]["action"] == "security_hardening"
+
+    with urllib.request.urlopen(f"{base_url}/api/audit-trail?action=jit_privilege_grant") as resp:
+        filtered = json.loads(resp.read().decode("utf-8"))
+        assert len(filtered["entries"]) == 1
+        assert filtered["entries"][0]["action"] == "jit_privilege_grant"
+
+    with urllib.request.urlopen(f"{base_url}/api/audit-trail?status=FAILURE") as resp:
+        failed = json.loads(resp.read().decode("utf-8"))
+        assert len(failed["entries"]) == 1
+        assert failed["entries"][0]["status"] == "FAILURE"
+
 
 def test_security_headers_path_traversal_and_body_size_limit(live_server: Tuple[str, AppState]) -> None:
     base_url, state = live_server

@@ -72,6 +72,7 @@ function Reset-ADForgeMockState {
         ClientSecureChannel    = $true
         ClientGpUpdated        = $false
         UnreachablePorts       = @()
+        EventLogEntries        = New-Object System.Collections.Generic.List[object]
     }
     $script:State.Groups["Domain Admins"].Members.Add("Administrator")
 }
@@ -683,5 +684,16 @@ function Remove-Computer {
 }
 function Test-ComputerSecureChannel { [CmdletBinding()] param() return [bool]$script:State.ClientSecureChannel }
 function Test-Connection { [CmdletBinding()] param([string]$ComputerName, [int]$Count, [switch]$Quiet) return $false }
+function Write-EventLog {
+    [CmdletBinding()]
+    param([string]$LogName, [string]$Source, [int]$EventId, [string]$EntryType, [string]$Message)
+    $script:State.EventLogEntries.Add([pscustomobject]@{
+        LogName   = $LogName
+        Source    = $Source
+        EventId   = $EventId
+        EntryType = $EntryType
+        Message   = $Message
+    })
+}
 
 Export-ModuleMember -Function *

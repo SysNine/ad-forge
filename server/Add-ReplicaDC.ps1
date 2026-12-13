@@ -20,6 +20,9 @@ $LogsDir      = Join-Path $RepoRoot "logs"
 $ProgressFile = Join-Path $StateDir "replica-progress.json"
 $AuditLogFile = Join-Path $LogsDir "permissions-audit.log"
 
+$AuditHelperPath = Join-Path $PSScriptRoot "Write-ADForgeAudit.ps1"
+if (Test-Path $AuditHelperPath) { . $AuditHelperPath }
+
 function Initialize-ReplicaDirs {
     foreach ($dir in @($StateDir, $SecretsDir, $LogsDir)) {
         if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
@@ -206,6 +209,7 @@ function Invoke-ReplicaDCMain {
             if ($h.windows_firewall_lockdown) {
                 Set-NetFirewallProfile -Profile Domain, Private, Public -Enabled $true
             }
+            Write-ADForgeAudit -Action "security_hardening" -Target $net.secondary_dc_hostname -Details "Applied replica DC hardening controls" -Status "SUCCESS" -RepoRoot $RepoRoot -EventId 1020 | Out-Null
 
             if ($h.host_execution_lockdown) {
                 & (Join-Path $PSScriptRoot "Protect-ADForgeHost.ps1") -BlueprintPath $BlueprintPath -RepoRootOverride $RepoRoot -SignScripts:$SignScripts
@@ -283,6 +287,7 @@ function Invoke-ReplicaDCMain {
             blueprint_path = $BlueprintPath
             updated_at     = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
         } | ConvertTo-Json | Set-Content -Path $ProgressFile -Encoding UTF8
+        Write-ADForgeAudit -Action "replica_dc_promote" -Target $net.secondary_dc_hostname -Details "Promoted replica DC ($($net.secondary_dc_ip)) for $($net.domain_fqdn)" -Status "SUCCESS" -RepoRoot $RepoRoot -EventId 1004 | Out-Null
         Restart-Computer -Force
     } catch {
         Unregister-ReplicaResumeTask
@@ -293,6 +298,7 @@ function Invoke-ReplicaDCMain {
             updated_at     = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
         } | ConvertTo-Json | Set-Content -Path $ProgressFile -Encoding UTF8
         Write-ReplicaAudit "FAIL" "Install-ADDSDomainController failed: $($_.Exception.Message)"
+        Write-ADForgeAudit -Action "replica_dc_promote" -Target $net.secondary_dc_hostname -Details "Install-ADDSDomainController failed: $($_.Exception.Message)" -Status "FAILURE" -RepoRoot $RepoRoot -EventId 1005 | Out-Null
         throw
     }
 }

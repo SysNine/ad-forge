@@ -717,6 +717,94 @@
       logEl.appendChild(div);
     });
     logEl.scrollTop = logEl.scrollHeight;
+    loadAuditTrail();
+  }
+
+  async function loadAuditTrail() {
+    const actionSel = document.getElementById("audit-filter-action");
+    const statusSel = document.getElementById("audit-filter-status");
+    const tbody = document.getElementById("console-audit-trail-body");
+    if (!tbody || !actionSel || !statusSel) return;
+
+    const params = new URLSearchParams({ limit: "50" });
+    if (actionSel.value) params.set("action", actionSel.value);
+    if (statusSel.value) params.set("status", statusSel.value);
+
+    try {
+      const res = await fetch(`/api/audit-trail?${params.toString()}`);
+      if (!res.ok) return;
+      const data = await res.json();
+
+      const selectedAction = actionSel.value;
+      actionSel.textContent = "";
+      const allOpt = document.createElement("option");
+      allOpt.value = "";
+      allOpt.textContent = "All Actions";
+      actionSel.appendChild(allOpt);
+      (data.actions || []).forEach((act) => {
+        const opt = document.createElement("option");
+        opt.value = act;
+        opt.textContent = act;
+        if (act === selectedAction) opt.selected = true;
+        actionSel.appendChild(opt);
+      });
+
+      tbody.textContent = "";
+      if (!data.entries || data.entries.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 6;
+        td.style.textAlign = "center";
+        td.style.color = "var(--nord4)";
+        td.textContent = "No audit entries yet. Toggle a permission above or run a server script to populate logs/audit.jsonl.";
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+        return;
+      }
+
+      data.entries.forEach((entry) => {
+        const tr = document.createElement("tr");
+
+        const tdTs = document.createElement("td");
+        tdTs.style.fontFamily = "var(--font-mono)";
+        tdTs.style.whiteSpace = "nowrap";
+        tdTs.textContent = entry.timestamp || "";
+        tr.appendChild(tdTs);
+
+        const tdActor = document.createElement("td");
+        tdActor.style.fontFamily = "var(--font-mono)";
+        tdActor.textContent = entry.actor || "";
+        tr.appendChild(tdActor);
+
+        const tdAction = document.createElement("td");
+        const actPill = document.createElement("span");
+        actPill.className = "pill pill-frost";
+        actPill.textContent = entry.action || "";
+        tdAction.appendChild(actPill);
+        tr.appendChild(tdAction);
+
+        const tdTarget = document.createElement("td");
+        tdTarget.style.fontFamily = "var(--font-mono)";
+        tdTarget.textContent = entry.target || "";
+        tr.appendChild(tdTarget);
+
+        const tdDetails = document.createElement("td");
+        tdDetails.textContent = entry.details || "";
+        tr.appendChild(tdDetails);
+
+        const tdStatus = document.createElement("td");
+        const stPill = document.createElement("span");
+        const isFail = String(entry.status || "").toUpperCase() === "FAILURE";
+        stPill.className = `pill ${isFail ? "pill-red" : "pill-green"}`;
+        stPill.textContent = entry.status || "SUCCESS";
+        tdStatus.appendChild(stPill);
+        tr.appendChild(tdStatus);
+
+        tbody.appendChild(tr);
+      });
+    } catch (_) {
+      // Ignore transient fetch errors while switching tabs
+    }
   }
 
   async function init() {
@@ -733,6 +821,9 @@
 
     document.getElementById("mode-wizard-btn").addEventListener("click", () => switchMode("wizard"));
     document.getElementById("mode-console-btn").addEventListener("click", () => switchMode("console"));
+    document.getElementById("audit-filter-action").addEventListener("change", loadAuditTrail);
+    document.getElementById("audit-filter-status").addEventListener("change", loadAuditTrail);
+    document.getElementById("audit-refresh-btn").addEventListener("click", loadAuditTrail);
     document.getElementById("net-sec-enable").addEventListener("change", (e) => {
       appState.blueprint.network.enable_secondary_dc = e.target.checked;
       document.getElementById("secondary-dc-fields").classList.toggle("hidden", !e.target.checked);

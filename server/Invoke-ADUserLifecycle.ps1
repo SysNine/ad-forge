@@ -24,6 +24,9 @@ $RepoRoot = if ($RepoRootOverride) { $RepoRootOverride } else { Split-Path -Pare
 $LogsDir  = Join-Path $RepoRoot "logs"
 $AuditLog = Join-Path $LogsDir "permissions-audit.log"
 
+$AuditHelperPath = Join-Path $PSScriptRoot "Write-ADForgeAudit.ps1"
+if (Test-Path $AuditHelperPath) { . $AuditHelperPath }
+
 function Write-LifecycleAudit {
     param([string]$Verb, [string]$Message)
     if (-not (Test-Path $LogsDir)) { New-Item -ItemType Directory -Path $LogsDir -Force | Out-Null }
@@ -102,6 +105,7 @@ function Invoke-ADUserLifecycleMain {
         $homeDir = "\\$dcHost\Homes\$Username"
         Set-ADUser -Identity $Username -HomeDrive $homeDrive -HomeDirectory $homeDir
         Write-LifecycleAudit "ONBOARD " "$Username -> $targetOu (Groups: $($groupsToAdd -join ', '), Home: $homeDrive -> $homeDir)"
+        Write-ADForgeAudit -Action "ou_user_provision" -Target $Username -Details "Onboarded to $targetOu (Groups: $($groupsToAdd -join ', '), Home: $homeDrive)" -Status "SUCCESS" -RepoRoot $RepoRoot -EventId 1011 | Out-Null
         return
     }
 
@@ -129,6 +133,7 @@ function Invoke-ADUserLifecycleMain {
 
             Move-ADObject -Identity $userObj.DistinguishedName -TargetPath $disabledOu
             Write-LifecycleAudit "OFFBOARD" "$Username disabled, password scrambled, $($memberGroups.Count) group(s) stripped, moved to $disabledOu"
+            Write-ADForgeAudit -Action "ou_user_provision" -Target $Username -Details "Offboarded: disabled, password scrambled, $($memberGroups.Count) group(s) stripped, moved to $disabledOu" -Status "SUCCESS" -RepoRoot $RepoRoot -EventId 1012 | Out-Null
         }
     }
 }

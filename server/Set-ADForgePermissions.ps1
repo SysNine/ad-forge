@@ -18,6 +18,9 @@ $BackupsDir = Join-Path $RepoRoot "backups"
 $LogsDir    = Join-Path $RepoRoot "logs"
 $AuditLog   = Join-Path $LogsDir "permissions-audit.log"
 
+$AuditHelperPath = Join-Path $PSScriptRoot "Write-ADForgeAudit.ps1"
+if (Test-Path $AuditHelperPath) { . $AuditHelperPath }
+
 function Initialize-PermDirs {
     foreach ($d in @($BackupsDir, $LogsDir)) {
         if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
@@ -108,6 +111,14 @@ function Set-PermissionRule {
         }
         $jitSuffix = if ($hours -gt 0) { " (JIT ${hours}h)" } else { "" }
         Write-PermAudit -Action $stateLabel -RuleId $Rule.id -Detail "$($Rule.principal_group) -> $($Rule.target)$jitSuffix"
+        if ($Rule.category -eq "JIT Elevation") {
+            $auditAction = if ($TargetEnabled) { "jit_privilege_grant" } else { "jit_privilege_revoke" }
+            $evtId = if ($TargetEnabled) { 1030 } else { 1031 }
+            Write-ADForgeAudit -Action $auditAction -Target $Rule.target -Details "Rule $($Rule.id): $($Rule.principal_group)$jitSuffix" -Status "SUCCESS" -RepoRoot $RepoRoot -EventId $evtId | Out-Null
+        } else {
+            $auditAction = if ($TargetEnabled) { "permission_enable" } else { "permission_disable" }
+            Write-ADForgeAudit -Action $auditAction -Target $Rule.target -Details "Rule $($Rule.id): $($Rule.principal_group)" -Status "SUCCESS" -RepoRoot $RepoRoot -EventId 1032 | Out-Null
+        }
     }
 }
 
