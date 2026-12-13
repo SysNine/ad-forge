@@ -1,7 +1,4 @@
-<#
-.SYNOPSIS
-    Lists, enables, disables, or syncs AD-Forge permission & JIT delegation rules from domain-blueprint.json.
-#>
+# Lists, enables, disables, or syncs permission and JIT elevation rules from domain-blueprint.json.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$BlueprintPath = (Join-Path (Split-Path -Parent $PSScriptRoot) "exports\domain-blueprint.json"),

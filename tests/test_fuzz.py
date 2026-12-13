@@ -1,4 +1,4 @@
-"""Scenario 9: API fuzzing & malformed blueprint resilience tests for app/server.py."""
+"""HTTP API fuzz tests for app/server.py (auth, bad JSON, traversal, XSS, size limits)."""
 
 from __future__ import annotations
 
@@ -137,7 +137,6 @@ def test_xss_payloads_in_custom_permission_rule_rejected_or_stripped(
         }
     )
 
-    # /api/blueprint/validate must reject raw <script> / <img> HTML tags with 422
     req = urllib.request.Request(
         f"{base_url}/api/blueprint/validate",
         data=json.dumps(bp).encode("utf-8"),

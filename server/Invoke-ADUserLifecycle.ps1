@@ -1,12 +1,4 @@
-<#
-.SYNOPSIS
-    AD-Forge Employee Onboarding & Offboarding lifecycle automation.
-.DESCRIPTION
-    Onboard: Creates user with RNG SecureString password, assigns role & department security
-    groups, and configures mapped home drive (V:).
-    Offboard: Disables account, scrambles password, strips security groups, and moves user to
-    OU=_Disabled_Users.
-#>
+# Onboards (groups + V: home drive) or offboards (disable, scramble password, strip groups, move to OU=_Disabled_Users) AD users.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter(Mandatory = $false)]

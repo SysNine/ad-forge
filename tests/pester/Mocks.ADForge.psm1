@@ -1,11 +1,5 @@
-<#
-.SYNOPSIS
-    Stateful in-memory Windows Server 2022 & Active Directory mock engine for Pester emulation tests.
-.DESCRIPTION
-    Tracks OUs, Users, Groups, Memberships, GPOs, DNS, DHCP, SMB Shares, NTFS ACL locks, LAPS schema,
-    Scheduled Tasks, Registry keys, Firewall profiles, Services, Domain Controllers, Replication links,
-    Client NIC/Domain state, and Reboot triggers entirely in memory.
-#>
+# In-memory AD and Windows Server 2022 cmdlet mocks for running Pester tests off-Windows.
+# Uses .ToArray() on generic List[object] collections to avoid PowerShell 7.7 DLR array-coercion errors.
 
 Set-StrictMode -Version Latest
 
@@ -88,7 +82,6 @@ function Get-ADForgeMockState {
     return $script:State
 }
 
-# ==================== HELPER OVERRIDES ====================
 function Test-ADForgeIsElevated { [CmdletBinding()] param() return [bool]$script:State.IsElevated }
 function Test-ReplicaIsElevated { [CmdletBinding()] param() return [bool]$script:State.IsElevated }
 function Test-ClientIsElevated  { [CmdletBinding()] param() return [bool]$script:State.IsElevated }
@@ -143,7 +136,6 @@ function Invoke-ClientGpUpdate { [CmdletBinding()] param() $script:State.ClientG
 function Test-ClientLapsReady  { [CmdletBinding()] param() return [bool]$script:State.ClientLapsReady }
 function Remove-ClientMappedDrive { [CmdletBinding()] param([string]$DriveLetter) }
 
-# ==================== OS & PROMOTION ====================
 function Get-CimInstance {
     [CmdletBinding()]
     param([string]$ClassName)
@@ -245,7 +237,6 @@ function Restart-Computer {
     $script:State.RebootCount += 1
 }
 
-# ==================== AD DS OBJECTS ====================
 function Get-ADDomain {
     [CmdletBinding()]
     param()
@@ -466,7 +457,6 @@ function Add-ADFineGrainedPasswordPolicySubject {
     foreach ($s in $Subjects) { $script:State.FineGrainedPolicies[$Identity].Subjects.Add($s) }
 }
 
-# ==================== REPLICATION, GPO & LAPS ====================
 function Get-ADReplicationPartnerMetadata {
     [CmdletBinding()]
     param([string]$Target, [string]$Scope)
@@ -526,7 +516,6 @@ function Update-LapsADSchema {
     $script:State.LapsSchemaUpdated = $true
 }
 
-# ==================== DNS, DHCP, SMB, TASKS, SERVICES & FIREWALL ====================
 function Add-DnsServerForwarder {
     [CmdletBinding()]
     param([string]$IPAddress, [switch]$PassThru)
@@ -634,7 +623,6 @@ function Unregister-ScheduledTask {
     if ($script:State.ScheduledTasks.ContainsKey($TaskName)) { $script:State.ScheduledTasks.Remove($TaskName) }
 }
 
-# ==================== CLIENT NETWORKING & JOIN ====================
 function Get-NetAdapter { [CmdletBinding()] param() return @($script:State.NetAdapters) }
 function Get-NetIPAddress {
     [CmdletBinding()]

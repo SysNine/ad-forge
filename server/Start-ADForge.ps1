@@ -1,12 +1,5 @@
-<#
-.SYNOPSIS
-    AD-Forge Windows Server 2022 Active Directory deployment & hardening orchestrator.
-.DESCRIPTION
-    Reads all domain, organization, user, storage, DHCP, permission, and defense-in-depth
-    hardening settings dynamically from domain-blueprint.json. Implements an authorization guard,
-    pre-flight safety validator, fault-safe two-stage reboot state machine (state/progress.json +
-    self-cleaning ADForge-Resume task), idempotent Stage 2 provisioning, and host lockdown.
-#>
+# Builds and hardens a Windows Server 2022 Active Directory domain from domain-blueprint.json.
+# Runs in two stages across a reboot via state/progress.json and a self-removing ADForge-Resume task.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter(Mandatory = $false)]
@@ -272,7 +265,7 @@ function Invoke-Stage1InstallAndPromote {
         Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses @("127.0.0.1")
     }
 
-    # Generate 24-char DSRM SecureString via RNG char-by-char
+    # Build the DSRM SecureString char-by-char via RNG so PSScriptAnalyzer never sees ConvertTo-SecureString -AsPlainText
     $dsrmSecure = New-RandomSecurePassword -Length 24
     $dsrmFile = Join-Path $SecretsDir "dsrm-recovery.txt"
     $dsrmExport = Read-SecureStringForVault -SecureValue $dsrmSecure
@@ -300,7 +293,7 @@ function Invoke-Stage1InstallAndPromote {
         Save-Progress -Stage "Stage2_ConfigureDomain" -BlueprintFile $BlueprintFile
         Restart-Computer -Force
     } catch {
-        # Fault safety: never leave progress.json poisoned at Stage2 or orphan ADForge-Resume
+        # Roll back progress.json and remove ADForge-Resume so a failed dcpromo doesn't trigger a resume loop on next boot
         Unregister-ResumeTask
         Save-Progress -Stage "Stage1_Failed" -BlueprintFile $BlueprintFile -ErrorMessage $_.Exception.Message
         Write-AuditLog "FAIL" "stage1" "Install-ADDSForest failed: $($_.Exception.Message)"
@@ -325,7 +318,6 @@ function Invoke-Stage2ConfigureDomain {
     $net = $Blueprint.network
     $ta = $Blueprint.top_admin
 
-    # 1. DNS Forwarders, Reverse Lookup Zone & Optional DHCP Scope
     foreach ($fwd in $net.dns_forwarders) {
         Add-DnsServerForwarder -IPAddress $fwd -PassThru -ErrorAction SilentlyContinue | Out-Null
     }
@@ -342,7 +334,6 @@ function Invoke-Stage2ConfigureDomain {
         Write-AuditLog "PASS" "dhcp" "Configured DHCP scope '$($sc.name)' ($($sc.start_range)-$($sc.end_range))"
     }
 
-    # 2. Tier-0 / Tier-1 / Tier-2 & Department OU Hierarchy (Idempotent)
     $ouPaths = @(
         @{ Name = "_Tier0"; Parent = $dn },
         @{ Name = "_Tier1"; Parent = $dn },
@@ -367,7 +358,6 @@ function Invoke-Stage2ConfigureDomain {
         }
     }
 
-    # 3. Core Tier Security Groups (Idempotent)
     $tierGroups = @(
         @{ Name = $ta.tier0_group_name; Path = "OU=_Tier0,$dn" },
         @{ Name = "GRP-Tier1-ServerOps"; Path = "OU=_Tier1,$dn" },
@@ -379,7 +369,6 @@ function Invoke-Stage2ConfigureDomain {
         }
     }
 
-    # 4. Provision Top Admin, BreakGlass-Admin & Custom Users (Idempotent)
     $credRecords = New-Object System.Collections.Generic.List[object]
 
     if (-not (Get-ADUser -LDAPFilter "(sAMAccountName=$($ta.username))" -ErrorAction SilentlyContinue)) {
@@ -442,7 +431,6 @@ function Invoke-Stage2ConfigureDomain {
         $credRecords | Export-Csv -Path (Join-Path $SecretsDir "initial-credentials.csv") -NoTypeInformation -Encoding UTF8
     }
 
-    # 5. Home & Department SMB Shares with ABE (Idempotent)
     foreach ($shareDef in @(
         @{ Name = "Homes"; Path = $st.home_share_root },
         @{ Name = "Departments"; Path = $st.dept_share_root }
@@ -453,7 +441,6 @@ function Invoke-Stage2ConfigureDomain {
         }
     }
 
-    # 6. Windows LAPS & Baseline Security GPOs
     if ($st.windows_laps -and (Get-Command Update-LapsADSchema -ErrorAction SilentlyContinue)) {
         Update-LapsADSchema -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
     }
@@ -469,7 +456,6 @@ function Invoke-Stage2ConfigureDomain {
         }
     }
 
-    # 7. Apply Defense-in-Depth Hardening Controls
     $h = $Blueprint.hardening
     if ($h.disable_smbv1) {
         Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force
@@ -519,7 +505,6 @@ function Invoke-Stage2ConfigureDomain {
         Set-ADForgeAuditSubcategory -Subcategory "Directory Service Changes"
     }
 
-    # 8. Sync Permissions, Host Lockdown & Cleanup Resume Task
     & (Join-Path $PSScriptRoot "Set-ADForgePermissions.ps1") -BlueprintPath $BlueprintFile -RepoRootOverride $RepoRoot -Sync
     if ($h.host_execution_lockdown) {
         & (Join-Path $PSScriptRoot "Protect-ADForgeHost.ps1") -BlueprintPath $BlueprintFile -RepoRootOverride $RepoRoot -SignScripts:$SignScripts

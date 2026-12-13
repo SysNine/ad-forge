@@ -557,7 +557,6 @@
     URL.revokeObjectURL(url);
   }
 
-  /* ==================== LIVE ADMIN CONSOLE RENDER ==================== */
   function renderConsole() {
     const p = appState.preview;
     document.getElementById("console-score").textContent = `${p.posture_score}/100`;
@@ -571,7 +570,6 @@
     document.getElementById("posture-arc").setAttribute("stroke-dasharray", circ.toFixed(1));
     document.getElementById("posture-arc").setAttribute("stroke-dashoffset", offset.toFixed(1));
 
-    // Host Lockdown Status strip
     const hl = p.host_lockdown;
     document.getElementById("console-lockdown-strip").innerHTML = `
       <div class="lockdown-item">
@@ -597,7 +595,6 @@
       </div>
     `;
 
-    // DC Topology & AD Replication Health
     const topo = p.dc_topology;
     if (topo) {
       const replPill = document.getElementById("console-repl-pill");
@@ -722,7 +719,6 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
 
-  /* ==================== INIT ==================== */
   async function init() {
     const [presetsRes, previewRes] = await Promise.all([
       fetch("/api/presets"),
@@ -803,7 +799,6 @@
 
     document.getElementById("regen-perms-btn").addEventListener("click", regeneratePermissions);
 
-    // Custom Permission Rule Modal
     const modal = document.getElementById("custom-rule-modal");
     document.getElementById("open-custom-rule-btn").addEventListener("click", () => modal.classList.remove("hidden"));
     document.getElementById("close-custom-modal-btn").addEventListener("click", () => modal.classList.add("hidden"));

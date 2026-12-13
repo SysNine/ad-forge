@@ -64,7 +64,6 @@ def test_post_endpoints_require_valid_session_token(live_server: Tuple[str, AppS
     base_url, state = live_server
     bp = build_blueprint("homelab")
 
-    # Missing token -> 403
     req_no_token = urllib.request.Request(
         f"{base_url}/api/blueprint/validate",
         data=json.dumps(bp).encode("utf-8"),
@@ -75,7 +74,6 @@ def test_post_endpoints_require_valid_session_token(live_server: Tuple[str, AppS
         urllib.request.urlopen(req_no_token)
     assert exc_info.value.code == 403
 
-    # Valid token -> 200
     req_ok = urllib.request.Request(
         f"{base_url}/api/blueprint/validate",
         data=json.dumps(bp).encode("utf-8"),
@@ -94,7 +92,6 @@ def test_export_zip_and_live_permission_toggle(live_server: Tuple[str, AppState]
     base_url, state = live_server
     bp = build_blueprint("zero_trust")
 
-    # Download ZIP archive
     req_zip = urllib.request.Request(
         f"{base_url}/api/blueprint/export-zip",
         data=json.dumps(bp).encode("utf-8"),
@@ -111,7 +108,6 @@ def test_export_zip_and_live_permission_toggle(live_server: Tuple[str, AppState]
             assert "domain-blueprint.json" in zf.namelist()
             assert "client-bundle/Join-Domain.ps1" in zf.namelist()
 
-    # Toggle permission live ON & OFF and check audit log persists to disk
     for desired in (True, False):
         req_toggle = urllib.request.Request(
             f"{base_url}/api/permissions/toggle",
@@ -138,14 +134,12 @@ def test_export_zip_and_live_permission_toggle(live_server: Tuple[str, AppState]
 def test_security_headers_path_traversal_and_body_size_limit(live_server: Tuple[str, AppState]) -> None:
     base_url, state = live_server
 
-    # 1. Verify strict security headers on HTML and JSON responses
     with urllib.request.urlopen(f"{base_url}/") as resp:
         assert "default-src 'self'" in resp.headers["Content-Security-Policy"]
         assert resp.headers["X-Content-Type-Options"] == "nosniff"
         assert resp.headers["X-Frame-Options"] == "DENY"
         assert resp.headers["Referrer-Policy"] == "no-referrer"
 
-    # 2. Verify path traversal blocked
     import http.client
     from urllib.parse import urlparse
 
@@ -156,7 +150,6 @@ def test_security_headers_path_traversal_and_body_size_limit(live_server: Tuple[
     trav_resp.read()
     assert trav_resp.status in (403, 404)
 
-    # 3. Verify oversized POST rejected with 413
     conn.request(
         "POST",
         "/api/blueprint/validate",

@@ -1,9 +1,4 @@
-<#
-.SYNOPSIS
-    Audits Domain Controller defense-in-depth hardening, Domain Admins drift, DC topology,
-    and AD replication health; outputs a 0-100 JSON posture score and generates
-    docs/domain-handover-report.md.
-#>
+# Checks DC hardening settings, Domain Admins drift, and AD replication; writes state/posture.json and a markdown report.
 [CmdletBinding()]
 param(
     [string]$BlueprintPath = (Join-Path (Split-Path -Parent $PSScriptRoot) "exports\domain-blueprint.json"),
@@ -72,49 +67,39 @@ function Invoke-SecurityPostureAuditMain {
         })
     }
 
-    # 1. SMBv1 Disabled & SMB Signing
     $smbCfg = Get-SmbServerConfiguration -ErrorAction SilentlyContinue
     $smb1Val = if ($null -ne $smbCfg) { $smbCfg.EnableSMB1Protocol } else { "Unavailable" }
     $smbSigVal = if ($null -ne $smbCfg) { $smbCfg.RequireSecuritySignature } else { "Unavailable" }
     Add-CheckResult "disable_smbv1" "Disable SMBv1 Protocol" ($null -ne $smbCfg -and -not $smbCfg.EnableSMB1Protocol) 10 "EnableSMB1Protocol=$smb1Val"
     Add-CheckResult "enforce_smb_signing" "Enforce SMB Signing" ($null -ne $smbCfg -and $smbCfg.RequireSecuritySignature) 10 "RequireSecuritySignature=$smbSigVal"
 
-    # 2. LLMNR Disabled
     $llmnr = Get-ADForgeRegistryValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient" -Name "EnableMulticast"
     Add-CheckResult "disable_llmnr_netbios_mdns" "Disable LLMNR/NetBIOS/mDNS" ($llmnr -eq 0) 8 "EnableMulticast=$llmnr"
 
-    # 3. LSA RunAsPPL & WDigest
     $ppl = Get-ADForgeRegistryValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" -Name "RunAsPPL"
     $wd  = Get-ADForgeRegistryValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest" -Name "UseLogonCredential"
     Add-CheckResult "lsa_protection_wdigest_off" "LSA Protection & WDigest Off" ($ppl -eq 1 -and $wd -eq 0) 10 "RunAsPPL=$ppl, UseLogonCredential=$wd"
 
-    # 4. LDAP Signing & Channel Binding
     $ldapSig = Get-ADForgeRegistryValue -Path "HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters" -Name "LDAPServerIntegrity"
     $ldapCb  = Get-ADForgeRegistryValue -Path "HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters" -Name "LdapEnforceChannelBinding"
     Add-CheckResult "ldap_signing_and_channel_binding" "LDAP Signing & Channel Binding" ($ldapSig -eq 2 -and $ldapCb -ge 1) 10 "Integrity=$ldapSig, ChannelBinding=$ldapCb"
 
-    # 5. Restrict Anonymous LDAP
     $anon = Get-ADForgeRegistryValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" -Name "RestrictAnonymous"
     Add-CheckResult "restrict_anonymous_ldap" "Restrict Anonymous LDAP" ($anon -ge 1) 8 "RestrictAnonymous=$anon"
 
-    # 6. DC Print Spooler Disabled
     $spooler = Get-Service -Name Spooler -ErrorAction SilentlyContinue
     $spoolerType = if ($null -ne $spooler) { $spooler.StartType } else { "NotInstalled" }
     Add-CheckResult "disable_dc_print_spooler" "Disable DC Print Spooler" ($null -eq $spooler -or $spooler.StartType -eq "Disabled") 10 "Spooler StartType=$spoolerType"
 
-    # 7. PowerShell Script Block Logging
     $sbl = Get-ADForgeRegistryValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging" -Name "EnableScriptBlockLogging"
     Add-CheckResult "powershell_script_block_logging" "PowerShell Script Block Logging" ($sbl -eq 1) 8 "EnableScriptBlockLogging=$sbl"
 
-    # 8. Windows Firewall Lockdown
     $fwOff = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | Where-Object { -not $_.Enabled })
     Add-CheckResult "windows_firewall_lockdown" "Windows Firewall Lockdown" ($fwOff.Count -eq 0) 8 "DisabledProfiles=$($fwOff.Count)"
 
-    # 9. Host NTFS Lockdown
     $aclLocked = Test-ADForgeSecretsAclLocked -SecretsPath (Join-Path $RepoRoot "secrets")
     Add-CheckResult "host_execution_lockdown" "Host Execution Lockdown (NTFS ACLs)" $aclLocked 8 "NonAdminAccessAbsent=$aclLocked"
 
-    # 10. Protected Users & Domain Admins Least-Privilege Drift Check
     $puCount = 0
     $unauthorizedDA = @()
     try {
@@ -132,7 +117,6 @@ function Invoke-SecurityPostureAuditMain {
     $daDetail = if ($unauthorizedDA.Count -eq 0) { "No unauthorized Domain Admins" } else { "Unauthorized Domain Admins: $($unauthorizedDA -join ', ')" }
     Add-CheckResult "domain_admins_least_privilege" "Domain Admins Least-Privilege (No Drift)" ($unauthorizedDA.Count -eq 0) 10 $daDetail
 
-    # 11. Domain Controller Topology & AD Replication Health
     $dcList = @()
     $replFailures = @()
     $replPartners = @()

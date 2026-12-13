@@ -35,7 +35,6 @@ def test_all_scenario_presets_pass_schema_and_validator(scenario_id: str) -> Non
     assert ok, f"Unexpected validation errors for {scenario_id}: {errors}"
     jsonschema.validate(instance=bp, schema=schema)
 
-    # All 13 defense-in-depth hardening controls default to True on Maximum Hardened
     assert bp["hardening_profile"] == "maximum_hardened"
     for key in HARDENING_KEYS:
         assert bp["hardening"][key] is True
@@ -146,7 +145,6 @@ def test_secondary_dc_validation_and_dual_dns_client_injection() -> None:
     assert ok, errors
     jsonschema.validate(instance=bp, schema=schema)
 
-    # Verify dual-DNS injected into Join-Domain.ps1 & client-config.json
     zip_bytes = build_bundle_zip_bytes(bp)
     with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
         cfg = json.loads(zf.read("client-bundle/client-config.json").decode("utf-8"))
@@ -159,7 +157,6 @@ def test_secondary_dc_validation_and_dual_dns_client_injection() -> None:
         assert '[string]$DcIp = "10.0.0.10"' in join_ps
         assert '[string]$SecondaryDcIp = "10.0.0.11"' in join_ps
 
-    # Verify single-DNS when secondary DC disabled
     bp_single = build_blueprint("homelab")
     bp_single["network"]["enable_secondary_dc"] = False
     zip_single = build_bundle_zip_bytes(bp_single)
@@ -171,7 +168,6 @@ def test_secondary_dc_validation_and_dual_dns_client_injection() -> None:
         join_s = zf.read("client-bundle/Join-Domain.ps1").decode("utf-8")
         assert '[string]$SecondaryDcIp = ""' in join_s
 
-    # Duplicate DC1/DC2 IP must be rejected
     bp_dup = build_blueprint("homelab")
     bp_dup["network"]["enable_secondary_dc"] = True
     bp_dup["network"]["secondary_dc_ip"] = bp_dup["network"]["static_ip"]

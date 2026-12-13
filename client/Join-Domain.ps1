@@ -1,7 +1,4 @@
-<#
-.SYNOPSIS
-    Zero-touch Windows 10/11 domain join & client security hardening script.
-#>
+# Joins a Windows 10/11 host to the domain, sets DC DNS, and applies baseline client hardening.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$ConfigPath = (Join-Path $PSScriptRoot "client-config.json"),
@@ -109,7 +106,7 @@ function Invoke-JoinDomainMain {
         Add-Computer @joinParams
     }
 
-    if ($PSCmdlet.ShouldProcess($hostName, "Apply client defense-in-depth hardening")) {
+    if ($PSCmdlet.ShouldProcess($hostName, "Apply client hardening settings")) {
         if (Get-Command Disable-WindowsOptionalFeature -ErrorAction SilentlyContinue) {
             Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart -ErrorAction SilentlyContinue | Out-Null
         }

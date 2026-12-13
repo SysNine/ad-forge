@@ -123,7 +123,6 @@ Describe "AD-Forge Full In-Memory Emulation & Stress Suite" {
 
         Reset-ADForgeMockState -DomainFqdn "corp.local" -DomainRole 3 -IsElevated $true -CurrentUser "Administrator"
 
-        # Run Stage 1
         & (Join-Path $script:RepoRoot "server/Start-ADForge.ps1") -BlueprintPath $bpPath -RepoRootOverride $workDir
         $st = Get-ADForgeMockState
 
@@ -134,7 +133,6 @@ Describe "AD-Forge Full In-Memory Emulation & Stress Suite" {
         $prog1 = Get-Content (Join-Path $workDir "state/progress.json") -Raw | ConvertFrom-Json
         $prog1.stage | Should -Be "Stage2_ConfigureDomain"
 
-        # Simulated post-reboot Stage 2 Resume
         & (Join-Path $script:RepoRoot "server/Start-ADForge.ps1") -BlueprintPath $bpPath -RepoRootOverride $workDir -Resume -SignScripts
 
         $st.OUs.ContainsKey("OU=_Tier0,DC=corp,DC=local") | Should -BeTrue
@@ -167,7 +165,7 @@ Describe "AD-Forge Full In-Memory Emulation & Stress Suite" {
         & (Join-Path $script:RepoRoot "server/Start-ADForge.ps1") -BlueprintPath $bpPath -RepoRootOverride $workDir
         $userCountAfterFirst = (Get-ADForgeMockState).Users.Count
 
-        # Re-run Stage 2 on already-built domain -> must not throw "already exists"
+        # Second Stage 2 run must skip existing objects instead of throwing "already exists"
         { & (Join-Path $script:RepoRoot "server/Start-ADForge.ps1") -BlueprintPath $bpPath -RepoRootOverride $workDir } | Should -Not -Throw
         (Get-ADForgeMockState).Users.Count | Should -Be $userCountAfterFirst
     }
@@ -179,14 +177,12 @@ Describe "AD-Forge Full In-Memory Emulation & Stress Suite" {
 
         Reset-ADForgeMockState -DomainFqdn "corp.local" -DomainRole 3 -IsElevated $true -CurrentUser "Administrator"
 
-        # Stage 1: Promote DC02 against DC01
         & (Join-Path $script:RepoRoot "server/Add-ReplicaDC.ps1") -BlueprintPath $bpPath -RepoRootOverride $workDir
         $st = Get-ADForgeMockState
         $st.RebootCount | Should -Be 1
         $st.ScheduledTasks.ContainsKey("ADForge-Replica-Resume") | Should -BeTrue
         $st.DomainControllers.Count | Should -Be 1
 
-        # Stage 2: Resume post-reboot, set dual DNS (DC1 + loopback), harden, verify replication
         & (Join-Path $script:RepoRoot "server/Add-ReplicaDC.ps1") -BlueprintPath $bpPath -RepoRootOverride $workDir -Resume -SignScripts
         $st.ClientDnsServers | Should -Contain "192.168.10.10"
         $st.ClientDnsServers | Should -Contain "127.0.0.1"
@@ -203,7 +199,6 @@ Describe "AD-Forge Full In-Memory Emulation & Stress Suite" {
         Reset-ADForgeMockState -DomainFqdn "corp.local" -DomainRole 5 -IsElevated $true
         $st = Get-ADForgeMockState
 
-        # Enable JIT rule -> must schedule revocation task and export pre-change snapshot
         & (Join-Path $script:RepoRoot "server/Set-ADForgePermissions.ps1") -BlueprintPath $bpPath -RepoRootOverride $workDir -Enable "perm-jit-domain-admin" -JitHours 2
         $st.ScheduledTasks.ContainsKey("ADForge-JIT-Revoke-perm-jit-domain-admin") | Should -BeTrue
         $st.Groups["Domain Admins"].Members | Should -Contain "GRP-Tier0-ADForgeAdmins"
@@ -212,12 +207,11 @@ Describe "AD-Forge Full In-Memory Emulation & Stress Suite" {
         $snapshots.Count | Should -BeGreaterOrEqual 1
         $preEnableSnap = $snapshots[0].FullName
 
-        # Simulate JIT expiration / disable
         & (Join-Path $script:RepoRoot "server/Set-ADForgePermissions.ps1") -BlueprintPath $bpPath -RepoRootOverride $workDir -Disable "perm-jit-domain-admin"
         $st.ScheduledTasks.ContainsKey("ADForge-JIT-Revoke-perm-jit-domain-admin") | Should -BeFalse
         $st.Groups["Domain Admins"].Members | Should -Not -Contain "GRP-Tier0-ADForgeAdmins"
 
-        # Restore pre-Enable snapshot from backups/ (verify distinct snapshot file was NOT overwritten!)
+        # Rapid enable/disable must produce distinct snapshot files rather than overwriting
         $allSnaps = @(Get-ChildItem (Join-Path $workDir "backups") -Filter "acl-snapshot-*.json")
         $allSnaps.Count | Should -BeGreaterOrEqual 2
         & (Join-Path $script:RepoRoot "server/Restore-ADForgeSnapshot.ps1") -SnapshotPath $preEnableSnap -BlueprintPath $bpPath -RepoRootOverride $workDir
@@ -235,7 +229,6 @@ Describe "AD-Forge Full In-Memory Emulation & Stress Suite" {
         & (Join-Path $script:RepoRoot "server/Start-ADForge.ps1") -BlueprintPath $bpPath -RepoRootOverride $workDir
         $st = Get-ADForgeMockState
 
-        # Hire test user
         & (Join-Path $script:RepoRoot "server/Invoke-ADUserLifecycle.ps1") -Action Onboard -Username "j.taylor" -DisplayName "Jordan Taylor" -Department "Engineering" -Role "standard_staff" -BlueprintPath $bpPath -RepoRootOverride $workDir
         $st.Users.ContainsKey("j.taylor") | Should -BeTrue
         $st.Users["j.taylor"].Enabled | Should -BeTrue
@@ -243,7 +236,6 @@ Describe "AD-Forge Full In-Memory Emulation & Stress Suite" {
         $st.Users["j.taylor"].HomeDirectory | Should -Be "\\DC01\Homes\j.taylor"
         $st.Users["j.taylor"].MemberOf | Should -Contain "GRP-Dept-Engineering"
 
-        # Offboard test user -> disabled, password scrambled, groups stripped, moved to OU=_Disabled_Users
         & (Join-Path $script:RepoRoot "server/Invoke-ADUserLifecycle.ps1") -Action Offboard -Username "j.taylor" -BlueprintPath $bpPath -RepoRootOverride $workDir
         $st.Users["j.taylor"].Enabled | Should -BeFalse
         $st.Users["j.taylor"].PasswordSetCount | Should -Be 2
@@ -256,7 +248,6 @@ Describe "AD-Forge Full In-Memory Emulation & Stress Suite" {
         New-Item -ItemType Directory -Path $workDir -Force | Out-Null
         $bpPath = New-TestBlueprintFile -WorkDir $workDir
 
-        # 6a. Non-Tier-0 user blocked and logged to permissions-audit.log
         Reset-ADForgeMockState -DomainFqdn "corp.local" -DomainRole 5 -IsElevated $true -CurrentUser "Administrator"
         & (Join-Path $script:RepoRoot "server/Start-ADForge.ps1") -BlueprintPath $bpPath -RepoRootOverride $workDir
 
@@ -265,7 +256,6 @@ Describe "AD-Forge Full In-Memory Emulation & Stress Suite" {
         $auditText = Get-Content (Join-Path $workDir "logs/permissions-audit.log") -Raw
         $auditText | Should -Match "DENY\s+auth-guard.*rogue-helpdesk"
 
-        # 6b. Fault injection on Install-ADDSForest -> cleanly records Stage1_Failed and removes ADForge-Resume
         $workDirFault = Join-Path $TestDrive "sc6-fault"
         New-Item -ItemType Directory -Path $workDirFault -Force | Out-Null
         $bpFault = New-TestBlueprintFile -WorkDir $workDirFault
@@ -296,7 +286,6 @@ Describe "AD-Forge Full In-Memory Emulation & Stress Suite" {
         $postureClean = $jsonClean | ConvertFrom-Json
         $postureClean.score | Should -BeGreaterOrEqual 90
 
-        # Simulate configuration drift: re-enable SMBv1 + inject unauthorized Domain Admin
         (Get-ADForgeMockState).SmbServerConfig.EnableSMB1Protocol = $true
         (Get-ADForgeMockState).Groups["Domain Admins"].Members.Add("shadow-user")
 
@@ -323,19 +312,16 @@ Describe "AD-Forge Full In-Memory Emulation & Stress Suite" {
         Reset-ADForgeMockState -DomainFqdn "corp.local" -DomainRole 0 -IsElevated $true
         $st = Get-ADForgeMockState
 
-        # Join with Dual DNS
         & (Join-Path $script:RepoRoot "client/Join-Domain.ps1") -ConfigPath $cfgPath -NoRebootPrompt
         $st.PartOfDomain | Should -BeTrue
         $st.ClientJoinedDomain | Should -Be "corp.local"
         $st.ClientDnsServers | Should -Be @("192.168.10.10", "192.168.10.11")
         $st.SmbClientConfig.RequireSecuritySignature | Should -BeTrue
 
-        # Verify client security checks all pass
         $checks = & (Join-Path $script:RepoRoot "client/Verify-ClientSecurity.ps1") -ExpectedDomain "corp.local" -ExpectedDcIp "192.168.10.10"
         $st.ClientGpUpdated | Should -BeTrue
         @($checks | Where-Object { -not $_.Passed }).Count | Should -Be 0
 
-        # Clean unjoin & reset DNS to DHCP
         & (Join-Path $script:RepoRoot "client/Unjoin-Cleanup.ps1") -ExpectedDomain "corp.local" -DcIp "192.168.10.10" -NoRebootPrompt
         $st.PartOfDomain | Should -BeFalse
         $st.ClientDnsServers.Count | Should -Be 0

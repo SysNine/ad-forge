@@ -1,7 +1,4 @@
-<#
-.SYNOPSIS
-    Cleanly disjoins a test Windows 10/11 VM from Active Directory and resets DNS back to DHCP.
-#>
+# Disjoins a lab Windows 10/11 VM from AD and resets NIC DNS back to DHCP.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$ExpectedDomain = "corp.local",

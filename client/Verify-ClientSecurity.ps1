@@ -1,7 +1,4 @@
-<#
-.SYNOPSIS
-    Runs gpupdate /force and returns structured pass/fail security checks for Windows 10/11 clients.
-#>
+# Runs gpupdate /force and checks domain trust, SMB signing, firewall profiles, and LAPS on a Windows 10/11 client.
 [CmdletBinding()]
 param(
     [string]$ExpectedDomain = "corp.local",

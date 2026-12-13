@@ -1,7 +1,4 @@
-<#
-.SYNOPSIS
-    Lists or restores pre-change AD-Forge ACL/GPO permission snapshots from backups/.
-#>
+# Lists or restores pre-change permission and GPO snapshots from backups/.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$SnapshotPath = "",

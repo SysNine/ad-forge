@@ -1,7 +1,4 @@
-<#
-.SYNOPSIS
-    AD-Forge High-Availability Secondary (Replica) Domain Controller installer & verifier.
-#>
+# Promotes a secondary Windows Server 2022 DC (GC + DNS) from domain-blueprint.json and verifies replication.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter(Mandatory = $false)]

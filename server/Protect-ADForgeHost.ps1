@@ -1,8 +1,4 @@
-<#
-.SYNOPSIS
-    Locks down AD-Forge host NTFS ACLs, optionally signs all scripts for AllSigned GPO,
-    and enforces Deny Logon Locally / Deny RDP on Domain Controllers OU for non-Tier-0 groups.
-#>
+# Locks NTFS permissions on AD-Forge folders to SYSTEM, Administrators, and the Tier-0 group; optionally signs .ps1 files and restricts DC logon.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$BlueprintPath = (Join-Path (Split-Path -Parent $PSScriptRoot) "exports\domain-blueprint.json"),

@@ -1,7 +1,4 @@
-"""Blueprint generation, presets, sanitization, validation, and ZIP bundle export for AD-Forge.
-
-Uses only the Python standard library so the wizard runs anywhere without pip installs.
-"""
+"""Blueprint presets, input sanitization, validation, and bundle export (stdlib only)."""
 
 from __future__ import annotations
 
@@ -27,7 +24,8 @@ VALID_CATEGORIES = (
 VALID_RISK_LEVELS = ("low", "medium", "high")
 VALID_USER_ROLES = ("tier0_admin", "tier1_server_ops", "tier2_helpdesk", "standard_staff")
 
-# Characters disallowed in identifiers/targets written into PowerShell/blueprint templates
+# Separate prose regex lets normal punctuation (&, ') through in descriptions
+# while still blocking characters that can break PowerShell strings or shell args.
 DANGEROUS_SHELL_RE = re.compile(r"[;&|`$<>\"'\r\n\x00]")
 PROSE_INJECTION_RE = re.compile(r"[;|`$<>\"\r\n\x00]")
 PROSE_FIELDS = ("name", "display_name", "plain_english_impact", "explicitly_denied")
@@ -303,14 +301,12 @@ SCENARIO_PACKS: Dict[str, Dict[str, Any]] = {
 
 
 def sanitize_text(value: Any, max_len: int = 240) -> str:
-    """Strip shell/PowerShell metacharacters and control chars to prevent injection."""
     cleaned = DANGEROUS_SHELL_RE.sub("", str(value or ""))
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned[:max_len]
 
 
 def sanitize_blueprint(raw: Dict[str, Any]) -> Dict[str, Any]:
-    """Return a deeply sanitized copy of a blueprint payload."""
     bp = copy.deepcopy(raw)
     if not isinstance(bp, dict):
         return bp
@@ -409,7 +405,6 @@ def generate_default_permissions(
     home_drive: str = "V:",
     dept_drive: str = "S:",
 ) -> List[Dict[str, Any]]:
-    """Build least-privilege permission rules dynamically driven by blueprint settings."""
     dn = ",".join(f"DC={part}" for part in domain_fqdn.split(".") if part)
     dept_list = departments or ["Infrastructure", "Security", "Engineering"]
     primary_dept = dept_list[0] if dept_list else "Engineering"
@@ -573,7 +568,6 @@ def generate_default_permissions(
 
 
 def build_blueprint(scenario_id: str = "homelab") -> Dict[str, Any]:
-    """Generate a complete schema-valid domain blueprint for a Scenario Pack."""
     pack = copy.deepcopy(SCENARIO_PACKS.get(scenario_id, SCENARIO_PACKS["homelab"]))
     hardening_profile = pack["hardening_profile"]
     hardening = copy.deepcopy(
@@ -619,7 +613,6 @@ def _is_valid_ipv4(value: str) -> bool:
 
 
 def _contains_shell_injection(obj: Any, path: str = "") -> List[str]:
-    """Check raw input strings for disallowed shell/PowerShell metacharacters."""
     findings: List[str] = []
     if isinstance(obj, str):
         leaf = path.rsplit(".", 1)[-1]
@@ -637,7 +630,6 @@ def _contains_shell_injection(obj: Any, path: str = "") -> List[str]:
 
 
 def validate_blueprint(data: Dict[str, Any]) -> Tuple[bool, List[str]]:
-    """Validate a blueprint dictionary and return (is_valid, error_messages)."""
     errors: List[str] = []
 
     if not isinstance(data, dict):
@@ -811,18 +803,18 @@ def _build_client_config(blueprint: Dict[str, Any]) -> Dict[str, Any]:
 def _client_readme_text(blueprint: Dict[str, Any]) -> str:
     net = blueprint["network"]
     return (
-        f"AD-Forge Zero-Touch Client Bundle ({net['domain_fqdn']})\n"
+        f"AD-Forge Client Bundle ({net['domain_fqdn']})\n"
         f"Generated: {blueprint['generated_at']}\n\n"
         f"1. Copy this folder onto a Windows 10/11 client.\n"
         f"2. Run PowerShell as Administrator and execute:\n"
         f"     .\\Join-Domain.ps1\n"
-        f"3. After reboot, verify client security posture:\n"
+        f"3. After reboot, check client security settings:\n"
         f"     .\\Verify-ClientSecurity.ps1\n"
     )
 
 
 def _render_client_script(script_text: str, blueprint: Dict[str, Any]) -> str:
-    """Inject custom blueprint domain, DC1/DC2 IPs, target OU, and drive letters into client scripts."""
+    # Swap the default param literals in client/*.ps1 so scripts work standalone even without client-config.json
     cfg = _build_client_config(blueprint)
     replacements = {
         '"corp.local"': f'"{cfg["domain_fqdn"]}"',
@@ -839,7 +831,6 @@ def _render_client_script(script_text: str, blueprint: Dict[str, Any]) -> str:
 
 
 def export_bundle(blueprint: Dict[str, Any], export_root: Optional[Path] = None) -> Dict[str, Any]:
-    """Validate and write domain-blueprint.json + pre-configured client-bundle/ + ad-forge-bundle.zip."""
     clean = sanitize_blueprint(blueprint)
     ok, errors = validate_blueprint(clean)
     if not ok:
@@ -850,7 +841,7 @@ def export_bundle(blueprint: Dict[str, Any], export_root: Optional[Path] = None)
     blueprint_path = (target_dir / "domain-blueprint.json").resolve()
     zip_path = (target_dir / "ad-forge-bundle.zip").resolve()
 
-    # Enforce strict path confinement within target_dir
+    # Guard against symlink/path escapes outside target_dir
     for candidate in (client_bundle_dir, blueprint_path, zip_path):
         candidate.relative_to(target_dir)
 
@@ -895,7 +886,6 @@ def export_bundle(blueprint: Dict[str, Any], export_root: Optional[Path] = None)
 
 
 def build_bundle_zip_bytes(blueprint: Dict[str, Any]) -> bytes:
-    """Create an in-memory ad-forge-bundle.zip containing blueprint + pre-configured client-bundle/."""
     clean = sanitize_blueprint(blueprint)
     ok, errors = validate_blueprint(clean)
     if not ok:
@@ -919,7 +909,7 @@ def build_bundle_zip_bytes(blueprint: Dict[str, Any]) -> bytes:
 
 
 def build_live_preview_state() -> Dict[str, Any]:
-    """Return a richly populated Live Admin Console preview state (96/100 score)."""
+    # Mock data used when viewing the console tab off-DC (e.g., on macOS/Linux)
     bp = build_blueprint("homelab")
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
 

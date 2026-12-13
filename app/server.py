@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency HTTP server for the AD-Forge Nord Web Wizard & Live Admin Console.
-
-Security Controls:
-  - Strictly binds to 127.0.0.1 (never 0.0.0.0).
-  - Generates a random one-time session token (X-ADForge-Token) on startup and
-    validates it in constant time on all state-changing POST endpoints.
-  - Sanitizes and validates all blueprint payloads against command injection.
-"""
+"""Local-only stdlib HTTP server for the AD-Forge web UI (127.0.0.1 + X-ADForge-Token)."""
 
 from __future__ import annotations
 
@@ -42,7 +35,7 @@ from app.blueprint import (
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 ALLOWED_LOCAL_HOSTS = ("127.0.0.1", "localhost")
-MAX_POST_BODY_BYTES = 1_048_576  # 1 MiB strict limit
+MAX_POST_BODY_BYTES = 1_048_576  # 1 MiB cap to avoid unbounded rfile.read() on POST
 CSP_HEADER = (
     "default-src 'self'; "
     "script-src 'self'; "
@@ -56,12 +49,10 @@ CSP_HEADER = (
 
 
 class PayloadTooLargeError(ValueError):
-    """Raised when a POST request exceeds MAX_POST_BODY_BYTES."""
+    pass
 
 
 class AppState:
-    """Thread-safe state holding the one-time admin token and live preview data."""
-
     def __init__(
         self,
         export_dir: Optional[Path] = None,
@@ -324,12 +315,12 @@ def create_server(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run AD-Forge Nord Web Wizard & Live Admin Console.")
+    parser = argparse.ArgumentParser(description="Run the local AD-Forge web UI.")
     parser.add_argument("--port", type=int, default=8443, help="Local port on 127.0.0.1 (default: 8443)")
     args = parser.parse_args()
 
     httpd, state = create_server(host="127.0.0.1", port=args.port)
-    print(f"AD-Forge Nord UI running at http://127.0.0.1:{args.port} (local-only, X-ADForge-Token active)")
+    print(f"AD-Forge UI running at http://127.0.0.1:{args.port} (localhost only)")
     print(f"One-time session token: {state.session_token}")
     try:
         httpd.serve_forever()
