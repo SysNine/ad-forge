@@ -269,7 +269,7 @@ function Invoke-Stage1InstallAndPromote {
         Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses @("127.0.0.1")
     }
 
-    # Build the DSRM SecureString char-by-char via RNG so PSScriptAnalyzer never sees ConvertTo-SecureString -AsPlainText
+    # Build the DSRM SecureString char-by-char via RNG to avoid plaintext SecureString conversion
     $dsrmSecure = New-RandomSecurePassword -Length 24
     $dsrmFile = Join-Path $SecretsDir "dsrm-recovery.txt"
     $dsrmExport = Read-SecureStringForVault -SecureValue $dsrmSecure
