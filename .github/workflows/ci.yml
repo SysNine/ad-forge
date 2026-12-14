@@ -50,20 +50,23 @@ jobs:
           foreach ($f in $files) {
             $tokens = $null
             $errors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors)
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors)
             if ($errors.Count -gt 0) {
               Write-Error "Syntax error(s) in $($f.FullName): $($errors | Out-String)"
               $hadError = $true
             }
             if ($f.FullName -notmatch "tests[\\/]pester") {
-              $content = Get-Content -Path $f.FullName -Raw
-              if ($content -match "(?i)\bInvoke-Expression\b|\biex\b") {
-                Write-Error "Security rule violation (AvoidUsingInvokeExpression) in $($f.FullName)"
-                $hadError = $true
-              }
-              if ($content -match "(?i)ConvertTo-SecureString[^\r\n]*-AsPlainText") {
-                Write-Error "Security rule violation (AvoidUsingConvertToSecureStringWithPlainText) in $($f.FullName)"
-                $hadError = $true
+              $commands = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)
+              foreach ($cmd in $commands) {
+                $name = $cmd.GetCommandName()
+                if ($name -match "^(?i)(Invoke-Expression|iex)$") {
+                  Write-Error "Security rule violation (AvoidUsingInvokeExpression) in $($f.FullName) line $($cmd.Extent.StartLineNumber)"
+                  $hadError = $true
+                }
+                if ($name -ieq "ConvertTo-SecureString" -and $cmd.Extent.Text -match "(?i)-AsPlainText\b") {
+                  Write-Error "Security rule violation (AvoidUsingConvertToSecureStringWithPlainText) in $($f.FullName) line $($cmd.Extent.StartLineNumber)"
+                  $hadError = $true
+                }
               }
             }
             if (-not $hadError) { Write-Host "OK: $($f.FullName)" }
