@@ -6,6 +6,14 @@ You configure your domain, OUs, users, shares, permissions, and hardening toggle
 
 ---
 
+## How It Works
+
+The local web UI exports a single `domain-blueprint.json` and a pre-configured `client-bundle/`. On Windows Server 2022, `server/*.ps1` reads that blueprint to promote AD DS + DNS, build Tier-0/1/2 OUs and shares, apply hardening GPOs, manage time-bound JIT elevation, and log sensitive actions to `logs/audit.jsonl` and the Windows Application Event Log.
+
+See [**docs/ARCHITECTURE.md**](docs/ARCHITECTURE.md) for the full 5-stage deployment workflow and verification commands for each stage.
+
+---
+
 ## Quick Start
 
 ### 1. Run the local web wizard
