@@ -163,10 +163,24 @@ Tests Passed: 8, Failed: 0, Skipped: 0, Inconclusive: 0, NotRun: 0
 | `bbf01b0` | High-Availability Secondary Replica DC (`Add-ReplicaDC.ps1` + dual DNS) | [`49011274301`](https://github.com/SysNine/ad-forge/actions/runs/49011274301) | Passed |
 | `5d321f0` | Real 2x retina Nord UI screenshots & Step 4 / Live Console layout polish | [`49011652608`](https://github.com/SysNine/ad-forge/actions/runs/49011652608) | Passed |
 | `4eba2e5` | Pester v5+/v6 AD emulation suite, Scenario 9 API fuzzing & bug-fix log | [`49012888947`](https://github.com/SysNine/ad-forge/actions/runs/49012888947) | Passed |
+| `ff7ff79` | JSONL audit logger, Event Log hook, Audit Trail UI & CI comment fix | [`49211135038`](https://github.com/SysNine/ad-forge/actions/runs/49211135038) | Passed |
+| `0a99415` | Switch CI PowerShell security lint from raw regex to `CommandAst` | [`49310066616`](https://github.com/SysNine/ad-forge/actions/runs/49310066616) | Passed |
 
 ---
 
-## 4. What Still Requires a Real Windows Server 2022 VM Test
+## 4. Log Entry — 2026-12-14: CI PowerShell Lint Failure & Cross-Platform Audit Hook
+
+- **Issue:** `CI / PowerShell AST, Security Lint & Pester Emulation` failed in 9 seconds on Ubuntu Linux runners with 2 annotations on commits `e0b3fa2` and `e762887` (run [`49168832022`](https://github.com/SysNine/ad-forge/actions/runs/49168832022)) right around adding the JSONL audit logger and Windows Event Log hook.
+- **Exact Annotations & Error Output:**
+  1. `[failure] .github:35 — Process completed with exit code 1.` triggered by `Write-Error: Security rule violation (AvoidUsingConvertToSecureStringWithPlainText) in server/Start-ADForge.ps1`.
+  2. `[warning] .github:2` — non-blocking GitHub Actions warning (`actions/checkout@v4` targeting Node.js 20 forced onto Node.js 24).
+- **Root Cause:** The failure was not caused by missing Windows cmdlets on Linux. A comment in `server/Start-ADForge.ps1` explaining why passwords are built char-by-char via RNG literally contained the text `ConvertTo-SecureString -AsPlainText`, which tripped the raw-text regex check in `.github/workflows/ci.yml`.
+- **Cross-Platform Audit & Pester Handling:** In `server/Write-ADForgeAudit.ps1`, Windows-only Event Log calls (`Write-EventLog` and `New-EventLog`) are guarded with `Get-Command Write-EventLog -ErrorAction SilentlyContinue`, an `$env:OS -eq "Windows_NT"` check before calling `[System.Diagnostics.EventLog]::SourceExists("AD-Forge")`, and `try/catch` so Linux `pwsh` runners skip them cleanly without failing. `tests/pester/Mocks.ADForge.psm1` defines a mock `Write-EventLog` cmdlet so Pester verifies both `logs/audit.jsonl` output and `Application` / `AD-Forge` Event Log calls on Ubuntu CI as well as Windows.
+- **Fix & Verification:** Reworded the comment in `server/Start-ADForge.ps1` (`ff7ff79`) and updated `.github/workflows/ci.yml` (`0a99415`) to check PowerShell `CommandAst` nodes instead of raw file text so comments can never cause false positives again. Confirmed both CI jobs green in run [`49310066616`](https://github.com/SysNine/ad-forge/actions/runs/49310066616) (Python `pytest` + `bandit` and PowerShell AST + Pester 8/8).
+
+---
+
+## 5. What Still Requires a Real Windows Server 2022 VM Test
 
 While the Pester mock engine validates script control flow, strict-mode safety, idempotency, state-machine recovery, drift math, and security guards, a real Windows Server 2022 + Windows 10/11 lab VM test is still recommended before production use to confirm:
 
