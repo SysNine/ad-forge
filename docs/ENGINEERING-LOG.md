@@ -1,6 +1,6 @@
 # AD-Forge Engineering, Emulation & Bug-Fix Verification Log
 
-**Repository:** `SysNine/ad-forge` (Private)  
+**Repository:** `SysNine/ad-forge` (Public)  
 **Maintainer:** `SysNine`  
 **Scope:** End-to-end simulation, defensive security audit, visual UI QA, PowerShell Pester v5+/v6 stateful Active Directory emulation, and API fuzzing.
 
@@ -165,6 +165,7 @@ Tests Passed: 8, Failed: 0, Skipped: 0, Inconclusive: 0, NotRun: 0
 | `4eba2e5` | Pester v5+/v6 AD emulation suite, Scenario 9 API fuzzing & bug-fix log | [`49012888947`](https://github.com/SysNine/ad-forge/actions/runs/49012888947) | Passed |
 | `ff7ff79` | JSONL audit logger, Event Log hook, Audit Trail UI & CI comment fix | [`49211135038`](https://github.com/SysNine/ad-forge/actions/runs/49211135038) | Passed |
 | `0a99415` | Switch CI PowerShell security lint from raw regex to `CommandAst` | [`49310066616`](https://github.com/SysNine/ad-forge/actions/runs/49310066616) | Passed |
+| `5967eae` | Windows PowerShell 5.1 Pester v5.7.1 fixes, API validation & Windows CI matrix | [`51811393300`](https://github.com/SysNine/ad-forge/actions/runs/51811393300) | Passed |
 
 ---
 
@@ -180,7 +181,20 @@ Tests Passed: 8, Failed: 0, Skipped: 0, Inconclusive: 0, NotRun: 0
 
 ---
 
-## 5. What Still Requires a Real Windows Server 2022 VM Test
+## 5. Log Entry — 2026-12-25: Final Pre-Release Audit & Windows PowerShell 5.1 Compatibility
+
+- **Windows PowerShell 5.1 Fixes (Pester v5.7.1):**
+  - Replaced all 8 occurrences of `$IsWindows` across `server/*.ps1` and `client/*.ps1` with `(($PSVersionTable.PSEdition -eq "Desktop") -or ($env:OS -eq "Windows_NT"))` so `Set-StrictMode -Version Latest` never throws on undefined `$IsWindows` in PS 5.1.
+  - Wrapped script signing in `server/Protect-ADForgeHost.ps1` behind `Invoke-ADForgeScriptSigning` (and mocked it in `tests/pester/Mocks.ADForge.psm1`) so Pester runs on Windows never touch `Cert:\LocalMachine\My` or mutate repo `.ps1` files.
+  - Wrapped `C:` free-space checks in `server/Start-ADForge.ps1` behind `Get-ADForgeFreeDiskSpaceGB` (with `DriveInfo` fallback + Pester mock) so Pester tests on Windows runners do not fail when `C:` reports `0 GB` free.
+  - Wrapped single-object `Where-Object` pipelines in `@(...).Count` in `tests/pester/ADForge.Emulation.Tests.ps1` (PS 5.1 returns `$null` for `.Count` on scalar `PSCustomObject`s) and imported `Mocks.ADForge.psm1` with `-Global`.
+  - Isolated `New-EventLog` in its own `try/catch` in `server/Write-ADForgeAudit.ps1` so non-elevated Windows runs still invoke `Write-EventLog` (and Pester mocks capture Event Log entries).
+- **Server & Security Polish:** Hardened `/api/permissions/toggle` and `/api/blueprint/generate-permissions` in `app/server.py` against non-object JSON bodies and invalid/out-of-range `jit_hours`, added `/favicon.ico` `204` handling, expanded `.gitignore` (`.env`, `*.log`, `*.tmp`), and added `test_toggle_permission_rejects_invalid_jit_hours_and_non_object_body` (33/33 `pytest`, 0 Bandit findings across 1,394 LOC).
+- **CI Verification:** Added `windows-powershell-5-1` (`windows-latest`, `shell: powershell` = PS `5.1.26100`) running AST parse, `PSScriptAnalyzer` (0 findings), Pester v5.7.1 (8/8 passed), and both DryRun + Full Stateful Emulation simulations (100/100 posture score). All 3 CI jobs passed in run [`51811393300`](https://github.com/SysNine/ad-forge/actions/runs/51811393300).
+
+---
+
+## 6. What Still Requires a Real Windows Server 2022 VM Test
 
 While the Pester mock engine validates script control flow, strict-mode safety, idempotency, state-machine recovery, drift math, and security guards, a real Windows Server 2022 + Windows 10/11 lab VM test is still recommended before production use to confirm:
 
