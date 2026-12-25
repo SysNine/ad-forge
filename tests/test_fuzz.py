@@ -169,3 +169,27 @@ def test_oversized_payload_rejected_with_413(fuzz_server: Tuple[str, AppState]) 
     resp.read()
     conn.close()
     assert resp.status == 413
+
+
+def test_toggle_permission_rejects_invalid_jit_hours_and_non_object_body(
+    fuzz_server: Tuple[str, AppState]
+) -> None:
+    base_url, state = fuzz_server
+    for bad_payload in (
+        b'{"id": "perm-jit-domain-admin", "enabled": true, "jit_hours": "abc"}',
+        b'{"id": "perm-jit-domain-admin", "enabled": true, "jit_hours": 999}',
+        b'{"id": "perm-jit-domain-admin", "enabled": true, "jit_hours": true}',
+        b"[1, 2, 3]",
+    ):
+        req = urllib.request.Request(
+            f"{base_url}/api/permissions/toggle",
+            data=bad_payload,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-ADForge-Token": state.session_token,
+            },
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req)
+        assert exc.value.code == 400

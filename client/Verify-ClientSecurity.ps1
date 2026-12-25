@@ -30,7 +30,7 @@ if (-not (Get-Command Get-ClientRegistryValue -ErrorAction SilentlyContinue)) {
 if (-not (Get-Command Test-ClientLapsReady -ErrorAction SilentlyContinue)) {
     function Test-ClientLapsReady {
         $lapsModule = Get-Module -ListAvailable -Name LAPS -ErrorAction SilentlyContinue
-        $lapsSvc = if ($IsWindows -or $PSVersionTable.PSEdition -eq "Desktop") {
+        $lapsSvc = if (($PSVersionTable.PSEdition -eq "Desktop") -or ($env:OS -eq "Windows_NT")) {
             Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\LAPS"
         } else {
             $false

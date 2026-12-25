@@ -2,7 +2,7 @@
 
 BeforeAll {
     $script:RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-    Import-Module (Join-Path $PSScriptRoot "Mocks.ADForge.psm1") -Force
+    Import-Module (Join-Path $PSScriptRoot "Mocks.ADForge.psm1") -Force -Global
 
     function New-TestBlueprintFile {
         param(
@@ -147,6 +147,7 @@ Describe "AD-Forge Full In-Memory Emulation & Stress Suite" {
         $st.SmbShares["Departments"].FolderEnumerationMode | Should -Be "AccessBased"
         $st.GPOs.ContainsKey("ADForge-Security-Baseline") | Should -BeTrue
         $st.LapsSchemaUpdated | Should -BeTrue
+        $st.SignedScripts | Should -BeTrue
         $st.Services["Spooler"].StartType | Should -Be "Disabled"
         $st.ScheduledTasks.ContainsKey("ADForge-Resume") | Should -BeFalse
         Test-Path (Join-Path $workDir "secrets/initial-credentials.csv") | Should -BeTrue

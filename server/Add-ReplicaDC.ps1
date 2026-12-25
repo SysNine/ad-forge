@@ -40,7 +40,7 @@ function Write-ReplicaAudit {
 
 if (-not (Get-Command Test-ReplicaIsElevated -ErrorAction SilentlyContinue)) {
     function Test-ReplicaIsElevated {
-        if ($IsWindows -or $PSVersionTable.PSEdition -eq "Desktop") {
+        if (($PSVersionTable.PSEdition -eq "Desktop") -or ($env:OS -eq "Windows_NT")) {
             $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
             return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
         }

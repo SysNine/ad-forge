@@ -327,6 +327,9 @@ def make_handler(app_state: AppState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/blueprint/generate-permissions":
+                if not isinstance(body, dict):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Request body must be a JSON object"})
+                    return
                 rules = generate_default_permissions(
                     domain_fqdn=str(body.get("domain_fqdn", "corp.local")),
                     departments=body.get("departments") or ["Infrastructure"],
@@ -373,9 +376,24 @@ def make_handler(app_state: AppState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/permissions/toggle":
+                if not isinstance(body, dict):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Request body must be a JSON object"})
+                    return
                 rule_id = str(body.get("id", "")).strip()
                 enabled = bool(body.get("enabled", False))
                 jit_hours = body.get("jit_hours")
+                if jit_hours is not None:
+                    if isinstance(jit_hours, bool):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "jit_hours must be an integer between 1 and 72"})
+                        return
+                    try:
+                        jit_hours = int(jit_hours)
+                    except (TypeError, ValueError):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "jit_hours must be an integer between 1 and 72"})
+                        return
+                    if jit_hours < 1 or jit_hours > 72:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "jit_hours must be between 1 and 72"})
+                        return
                 updated = app_state.toggle_permission(rule_id, enabled, jit_hours=jit_hours)
                 if updated is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown rule id: {rule_id}"})

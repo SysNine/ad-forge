@@ -43,7 +43,7 @@ function Write-AuditLog {
 
 if (-not (Get-Command Test-ADForgeIsElevated -ErrorAction SilentlyContinue)) {
     function Test-ADForgeIsElevated {
-        if ($IsWindows -or $PSVersionTable.PSEdition -eq "Desktop") {
+        if (($PSVersionTable.PSEdition -eq "Desktop") -or ($env:OS -eq "Windows_NT")) {
             $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
             $principal = New-Object Security.Principal.WindowsPrincipal($identity)
             return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -526,7 +526,10 @@ function Invoke-Stage2ConfigureDomain {
 
 function Invoke-ADForgeMain {
     if ($Dashboard) {
-        python3 (Join-Path $RepoRoot "app\server.py") --port 8443
+        $pyCmd = Get-Command python -ErrorAction SilentlyContinue
+        if (-not $pyCmd) { $pyCmd = Get-Command python3 -ErrorAction SilentlyContinue }
+        if (-not $pyCmd) { throw "Python 3 not found in PATH. Install Python 3 to launch the AD-Forge web UI." }
+        & $pyCmd.Source (Join-Path $RepoRoot "app\server.py") --port 8443
         return
     }
 

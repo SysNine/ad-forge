@@ -30,7 +30,7 @@ if (-not (Get-Command Set-ADForgeDirectoryAcl -ErrorAction SilentlyContinue)) {
         [CmdletBinding(SupportsShouldProcess = $true)]
         param([string]$Path, [string]$Tier0Group)
         if ($PSCmdlet.ShouldProcess($Path, "Strip NTFS inheritance and lock ACLs to SYSTEM, Administrators, $Tier0Group")) {
-            if ($IsWindows -or $PSVersionTable.PSEdition -eq "Desktop") {
+            if (($PSVersionTable.PSEdition -eq "Desktop") -or ($env:OS -eq "Windows_NT")) {
                 $acl = Get-Acl -Path $Path
                 $acl.SetAccessRuleProtection($true, $false)
                 foreach ($existing in @($acl.Access)) {
@@ -51,6 +51,27 @@ if (-not (Get-Command Set-ADForgeDirectoryAcl -ErrorAction SilentlyContinue)) {
                     Write-Verbose "Tier-0 group '$Tier0Group' could not be resolved locally yet."
                 }
                 Set-Acl -Path $Path -AclObject $acl
+            }
+        }
+    }
+}
+
+if (-not (Get-Command Invoke-ADForgeScriptSigning -ErrorAction SilentlyContinue)) {
+    function Invoke-ADForgeScriptSigning {
+        [CmdletBinding(SupportsShouldProcess = $true)]
+        param([string]$RootPath)
+        if ($PSCmdlet.ShouldProcess($RootPath, "Generate local CodeSigning cert and sign .ps1 files")) {
+            if (($PSVersionTable.PSEdition -eq "Desktop") -or ($env:OS -eq "Windows_NT")) {
+                $cert = Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -eq "CN=AD-Forge Local Code Signing" } | Select-Object -First 1
+                if (-not $cert) {
+                    $cert = New-SelfSignedCertificate -Subject "CN=AD-Forge Local Code Signing" `
+                        -Type CodeSigningCert -KeySpec Signature -KeyLength 2048 `
+                        -CertStoreLocation "Cert:\LocalMachine\My" -NotAfter (Get-Date).AddYears(5)
+                }
+                $scripts = Get-ChildItem -Path $RootPath -Recurse -Filter "*.ps1"
+                foreach ($s in $scripts) {
+                    Set-AuthenticodeSignature -FilePath $s.FullName -Certificate $cert | Out-Null
+                }
             }
         }
     }
@@ -84,18 +105,7 @@ function Invoke-ProtectHostMain {
 
     if ($SignScripts) {
         if ($PSCmdlet.ShouldProcess($RepoRoot, "Generate local CodeSigning cert and enforce AllSigned GPO")) {
-            if ($IsWindows -or $PSVersionTable.PSEdition -eq "Desktop") {
-                $cert = Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -eq "CN=AD-Forge Local Code Signing" } | Select-Object -First 1
-                if (-not $cert) {
-                    $cert = New-SelfSignedCertificate -Subject "CN=AD-Forge Local Code Signing" `
-                        -Type CodeSigningCert -KeySpec Signature -KeyLength 2048 `
-                        -CertStoreLocation "Cert:\LocalMachine\My" -NotAfter (Get-Date).AddYears(5)
-                }
-                $scripts = Get-ChildItem -Path $RepoRoot -Recurse -Filter "*.ps1"
-                foreach ($s in $scripts) {
-                    Set-AuthenticodeSignature -FilePath $s.FullName -Certificate $cert | Out-Null
-                }
-            }
+            Invoke-ADForgeScriptSigning -RootPath $RepoRoot
             if (Get-Command New-GPO -ErrorAction SilentlyContinue) {
                 $gpoName = "ADForge-Host-Execution-Lockdown"
                 if (-not (Get-GPO -Name $gpoName -ErrorAction SilentlyContinue)) {

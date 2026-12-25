@@ -21,7 +21,7 @@ See [**docs/ARCHITECTURE.md**](docs/ARCHITECTURE.md) for the full 5-stage deploy
 ```bash
 git clone https://github.com/SysNine/ad-forge.git
 cd ad-forge
-python3 app/server.py
+python3 app/server.py   # or: python app/server.py on Windows
 ```
 
 Open `http://127.0.0.1:8443` (bound to localhost only, with a random per-run `X-ADForge-Token` required on POST routes):
@@ -130,7 +130,7 @@ pytest -v
 ```
 
 ```powershell
-# PowerShell 7+ with Pester v5.5+
+# Windows PowerShell 5.1+ or PowerShell 7+ with Pester v5.5+
 Invoke-Pester -Path ./tests/pester/ADForge.Emulation.Tests.ps1 -Output Detailed
 ```
 

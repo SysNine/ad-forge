@@ -25,18 +25,22 @@ function Write-ADForgeEventLog {
     }
 
     $entryType = if ($Status -eq "FAILURE") { "Warning" } else { "Information" }
-    try {
-        if ($env:OS -eq "Windows_NT") {
+    if ($env:OS -eq "Windows_NT") {
+        $sourceExists = $false
+        try {
+            $sourceExists = [System.Diagnostics.EventLog]::SourceExists("AD-Forge")
+        } catch {
             $sourceExists = $false
+        }
+        if (-not $sourceExists -and (Get-Command New-EventLog -ErrorAction SilentlyContinue)) {
             try {
-                $sourceExists = [System.Diagnostics.EventLog]::SourceExists("AD-Forge")
-            } catch {
-                $sourceExists = $false
-            }
-            if (-not $sourceExists -and (Get-Command New-EventLog -ErrorAction SilentlyContinue)) {
                 New-EventLog -LogName Application -Source "AD-Forge" -ErrorAction SilentlyContinue
+            } catch {
+                Write-Verbose "Windows Event Log source creation skipped: $($_.Exception.Message)"
             }
         }
+    }
+    try {
         Write-EventLog -LogName Application -Source "AD-Forge" -EventId $EventId -EntryType $entryType -Message $Message -ErrorAction SilentlyContinue
     } catch {
         Write-Verbose "Windows Event Log write skipped: $($_.Exception.Message)"

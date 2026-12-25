@@ -5,6 +5,10 @@ backups/
 logs/
 exports/
 docs/domain-handover-report.md
+.env
+.env.*
+*.log
+*.tmp
 
 # Python
 __pycache__/

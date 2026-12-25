@@ -32,7 +32,7 @@ if (-not (Get-Command Test-ADForgeSecretsAclLocked -ErrorAction SilentlyContinue
     function Test-ADForgeSecretsAclLocked {
         param([string]$SecretsPath)
         if (-not (Test-Path $SecretsPath)) { return $false }
-        if ($IsWindows -or $PSVersionTable.PSEdition -eq "Desktop") {
+        if (($PSVersionTable.PSEdition -eq "Desktop") -or ($env:OS -eq "Windows_NT")) {
             $acl = Get-Acl -Path $SecretsPath -ErrorAction SilentlyContinue
             if ($null -eq $acl) { return $false }
             $nonAdmin = @($acl.Access | Where-Object { $_.IdentityReference.Value -match "Users|Everyone" })

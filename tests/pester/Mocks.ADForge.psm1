@@ -57,6 +57,7 @@ function Reset-ADForgeMockState {
         }
         AuditSubcategories     = New-Object System.Collections.Generic.List[string]
         LockedDirectories      = @{}
+        SignedScripts          = $false
         ScheduledTasks         = @{}
         DomainControllers      = New-Object System.Collections.Generic.List[object]
         ReplicationPartners    = New-Object System.Collections.Generic.List[object]
@@ -127,6 +128,11 @@ function Set-ADForgeDirectoryAcl {
     [CmdletBinding()]
     param([string]$Path, [string]$Tier0Group)
     $script:State.LockedDirectories[$Path] = @("NT AUTHORITY\SYSTEM", "BUILTIN\Administrators", $Tier0Group)
+}
+function Invoke-ADForgeScriptSigning {
+    [CmdletBinding()]
+    param([string]$RootPath)
+    $script:State.SignedScripts = $true
 }
 function Test-ADForgeSecretsAclLocked {
     [CmdletBinding()]
