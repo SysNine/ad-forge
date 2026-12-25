@@ -146,3 +146,49 @@ jobs:
           $cfg.Output.Verbosity = "Detailed"
           $cfg.Run.Exit = $true
           Invoke-Pester -Configuration $cfg
+
+      - name: Run DryRun & Full Stateful Emulation Simulations on PS 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Import-Module ./tests/pester/Mocks.ADForge.psm1 -Force -Global
+          $simRoot = Join-Path $env:TEMP "adforge-sim-run"
+          if (Test-Path $simRoot) { Remove-Item $simRoot -Recurse -Force }
+          New-Item -ItemType Directory -Path $simRoot -Force | Out-Null
+
+          python -c "import json; from pathlib import Path; from app.blueprint import build_blueprint; bp = build_blueprint('zero_trust'); Path(r'$simRoot\domain-blueprint.json').write_text(json.dumps(bp, indent=2), encoding='utf-8')"
+          $bpPath = Join-Path $simRoot "domain-blueprint.json"
+
+          Write-Host "=== SIMULATION 1: DryRun Mode (Start-ADForge.ps1 & Add-ReplicaDC.ps1) ==="
+          Reset-ADForgeMockState -DomainFqdn "ad.corp.internal" -DomainRole 3 -IsElevated $true -CurrentUser "Administrator"
+          & ./server/Start-ADForge.ps1 -BlueprintPath $bpPath -RepoRootOverride $simRoot -DryRun
+          Reset-ADForgeMockState -DomainFqdn "ad.corp.internal" -DomainRole 5 -IsElevated $true -CurrentUser "Administrator"
+          & ./server/Start-ADForge.ps1 -BlueprintPath $bpPath -RepoRootOverride $simRoot -DryRun
+          & ./server/Add-ReplicaDC.ps1 -BlueprintPath $bpPath -RepoRootOverride $simRoot -DryRun
+
+          Write-Host "=== SIMULATION 2: Full Stateful Emulation (Stage1 -> Reboot -> Stage2 -> Replica -> JIT -> Posture -> Drift) ==="
+          $sim2Root = Join-Path $env:TEMP "adforge-sim2-run"
+          if (Test-Path $sim2Root) { Remove-Item $sim2Root -Recurse -Force }
+          New-Item -ItemType Directory -Path $sim2Root -Force | Out-Null
+          Copy-Item $bpPath (Join-Path $sim2Root "domain-blueprint.json")
+          $bp2 = Join-Path $sim2Root "domain-blueprint.json"
+
+          Reset-ADForgeMockState -DomainFqdn "ad.corp.internal" -DomainRole 3 -IsElevated $true -CurrentUser "Administrator"
+          & ./server/Start-ADForge.ps1 -BlueprintPath $bp2 -RepoRootOverride $sim2Root
+          & ./server/Start-ADForge.ps1 -BlueprintPath $bp2 -RepoRootOverride $sim2Root -Resume -SignScripts
+          & ./server/Add-ReplicaDC.ps1 -BlueprintPath $bp2 -RepoRootOverride $sim2Root
+          & ./server/Add-ReplicaDC.ps1 -BlueprintPath $bp2 -RepoRootOverride $sim2Root -Resume -SignScripts
+          & ./server/Set-ADForgePermissions.ps1 -BlueprintPath $bp2 -RepoRootOverride $sim2Root -Enable "perm-jit-domain-admin" -JitHours 2
+          & ./server/Set-ADForgePermissions.ps1 -BlueprintPath $bp2 -RepoRootOverride $sim2Root -Disable "perm-jit-domain-admin"
+          $reportPath = Join-Path $sim2Root "docs\domain-handover-report.md"
+          $postureJson = & ./server/Test-ADSecurityPosture.ps1 -BlueprintPath $bp2 -OutputReportPath $reportPath -RepoRootOverride $sim2Root
+          $posture = $postureJson | ConvertFrom-Json
+          Write-Host "Posture Score (Clean): $($posture.score)/100 | DCs: $($posture.dc_topology.Count) | ReplStatus: $($posture.replication_health.status)"
+          Write-Host "--- state/progress.json ---"
+          Get-Content (Join-Path $sim2Root "state\progress.json") -Raw | Write-Host
+          Write-Host "--- logs/audit.jsonl ---"
+          Get-Content (Join-Path $sim2Root "logs\audit.jsonl") | Write-Host
+          Write-Host "--- logs/permissions-audit.log ---"
+          Get-Content (Join-Path $sim2Root "logs\permissions-audit.log") | Write-Host
+          Write-Host "--- docs/domain-handover-report.md ---"
+          Get-Content $reportPath -Raw | Write-Host

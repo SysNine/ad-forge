@@ -23,6 +23,7 @@ function Reset-ADForgeMockState {
         CurrentUser            = $CurrentUser
         OSCaption              = "Microsoft Windows Server 2022 Datacenter"
         TotalRamKB             = 8388608
+        FreeDiskGB             = 50.0
         InstalledFeatures      = New-Object System.Collections.Generic.List[string]
         ForestPromoted         = ($DomainRole -ge 4)
         ThrowOnForestPromote   = $false
@@ -89,6 +90,7 @@ function Test-ReplicaIsElevated { [CmdletBinding()] param() return [bool]$script
 function Test-ClientIsElevated  { [CmdletBinding()] param() return [bool]$script:State.IsElevated }
 function Test-UnjoinIsElevated  { [CmdletBinding()] param() return [bool]$script:State.IsElevated }
 function Get-ADForgeCurrentUser { [CmdletBinding()] param() return [string]$script:State.CurrentUser }
+function Get-ADForgeFreeDiskSpaceGB { [CmdletBinding()] param() return [double]$script:State.FreeDiskGB }
 
 function Set-ADForgeRegistryValue {
     [CmdletBinding()]

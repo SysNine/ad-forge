@@ -243,8 +243,8 @@ Describe "AD-Forge Full In-Memory Emulation & Stress Suite" {
         $auditPath = Join-Path $workDir "logs/audit.jsonl"
         Test-Path $auditPath | Should -BeTrue
         $jitEntries = @(Get-Content $auditPath | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
-        ($jitEntries | Where-Object { $_.action -eq "jit_privilege_grant" -and $_.status -eq "SUCCESS" }).Count | Should -BeGreaterOrEqual 1
-        ($jitEntries | Where-Object { $_.action -eq "jit_privilege_revoke" -and $_.status -eq "SUCCESS" }).Count | Should -BeGreaterOrEqual 1
+        @($jitEntries | Where-Object { $_.action -eq "jit_privilege_grant" -and $_.status -eq "SUCCESS" }).Count | Should -BeGreaterOrEqual 1
+        @($jitEntries | Where-Object { $_.action -eq "jit_privilege_revoke" -and $_.status -eq "SUCCESS" }).Count | Should -BeGreaterOrEqual 1
     }
 
     It "Scenario 5: Employee Onboarding & Offboarding Lifecycle (Invoke-ADUserLifecycle.ps1)" {
@@ -295,7 +295,7 @@ Describe "AD-Forge Full In-Memory Emulation & Stress Suite" {
         (Get-ADForgeMockState).ScheduledTasks.ContainsKey("ADForge-Resume") | Should -BeFalse
 
         $failEntries = @(Get-Content (Join-Path $workDirFault "logs/audit.jsonl") | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
-        ($failEntries | Where-Object { $_.action -eq "ad_domain_init" -and $_.status -eq "FAILURE" }).Count | Should -Be 1
+        @($failEntries | Where-Object { $_.action -eq "ad_domain_init" -and $_.status -eq "FAILURE" }).Count | Should -Be 1
     }
 
     It "Scenario 7: Posture Audit (90+ Hardened) & Drift Detection (SMBv1 + Unauthorized Domain Admin)" {

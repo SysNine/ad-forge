@@ -71,6 +71,22 @@ if (-not (Get-Command Set-ADForgeRegistryValue -ErrorAction SilentlyContinue)) {
     }
 }
 
+if (-not (Get-Command Get-ADForgeFreeDiskSpaceGB -ErrorAction SilentlyContinue)) {
+    function Get-ADForgeFreeDiskSpaceGB {
+        $sysDrive = Get-PSDrive -Name C -ErrorAction SilentlyContinue
+        if ($sysDrive -and $null -ne $sysDrive.Free) {
+            return [math]::Round(($sysDrive.Free / 1GB), 1)
+        }
+        try {
+            $di = New-Object System.IO.DriveInfo("C")
+            if ($di.IsReady) { return [math]::Round(($di.AvailableFreeSpace / 1GB), 1) }
+        } catch {
+            Write-Verbose "DriveInfo fallback unavailable: $($_.Exception.Message)"
+        }
+        return 50.0
+    }
+}
+
 if (-not (Get-Command Set-ADForgeAuditSubcategory -ErrorAction SilentlyContinue)) {
     function Set-ADForgeAuditSubcategory {
         [CmdletBinding(SupportsShouldProcess = $true)]
@@ -173,8 +189,7 @@ function Test-ADForgePreFlight {
         throw "Minimum 2 GB RAM required (detected ${ramGB} GB)."
     }
 
-    $sysDrive = Get-PSDrive -Name C -ErrorAction SilentlyContinue
-    $freeGB = if ($sysDrive) { [math]::Round(($sysDrive.Free / 1GB), 1) } else { 50.0 }
+    $freeGB = Get-ADForgeFreeDiskSpaceGB
     if ($freeGB -lt 10.0) {
         throw "Minimum 10 GB free disk space required on C: (detected ${freeGB} GB)."
     }
@@ -436,7 +451,7 @@ function Invoke-Stage2ConfigureDomain {
     if ($credRecords.Count -gt 0) {
         $credRecords | Export-Csv -Path (Join-Path $SecretsDir "initial-credentials.csv") -NoTypeInformation -Encoding UTF8
     }
-    Write-ADForgeAudit -Action "ou_user_provision" -Target $dn -Details "OUs, $($Blueprint.organization.departments.Count) dept(s), $($credRecords.Count) new account(s) provisioned" -Status "SUCCESS" -RepoRoot $RepoRoot -EventId 1010 | Out-Null
+    Write-ADForgeAudit -Action "ou_user_provision" -Target $dn -Details "OUs, $(@($Blueprint.organization.departments).Count) dept(s), $($credRecords.Count) new account(s) provisioned" -Status "SUCCESS" -RepoRoot $RepoRoot -EventId 1010 | Out-Null
 
     foreach ($shareDef in @(
         @{ Name = "Homes"; Path = $st.home_share_root },
