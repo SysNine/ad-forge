@@ -123,7 +123,11 @@ jobs:
             'PSAvoidUsingEmptyCatchBlock',
             'PSUseApprovedVerbs'
           )
-          $findings = @(Invoke-ScriptAnalyzer -Path server, client -Recurse -IncludeRule $rules)
+          $findings = @(
+            foreach ($dir in @('server', 'client')) {
+              Invoke-ScriptAnalyzer -Path $dir -Recurse -IncludeRule $rules
+            }
+          )
           if ($findings.Count -gt 0) {
             $findings | Format-Table ScriptName, Line, RuleName, Severity, Message -AutoSize
             exit 1

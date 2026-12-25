@@ -305,6 +305,12 @@ def make_handler(app_state: AppState) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
+            if path == "/favicon.ico":
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self._send_security_headers()
+                self.end_headers()
+                return
+
             if path in ("/", "/index.html"):
                 self._serve_index_with_token()
                 return
